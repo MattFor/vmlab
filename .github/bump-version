@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run by `release` with the new version.
+set -eu
+cd "$(dirname "$0")/.."
+printf '%s\n' "$1" >VERSION
