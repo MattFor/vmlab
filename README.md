@@ -11,7 +11,7 @@ Manage local or remote QEMU and libvirt test VMs for Windows, macOS and Linux fr
 ## Features
 
 - Start, stop, inspect, screenshot and drive Windows, macOS and Linux guests with one command set.
-- Sync a working tree into a guest without `.git`, virtual environments or caches, then run `pytest` over SSH.
+- Sync a working tree into a guest without `.git`, virtual environments or caches, copy files with `put` and `get`, then run `pytest` over SSH.
 - Build seven Linux test guests from upstream cloud images with cloud-init: Fedora GNOME, Arch Hyprland, headless Debian, openSUSE KDE, Ubuntu LTS GNOME, Debian Cinnamon and Alpine sway.
 - Shut idle VMs down automatically after a configurable timeout, with `keep` exemptions for long jobs.
 - Forward every command over SSH to a dedicated VM host, or run locally with XDG defaults and no config file.
@@ -35,17 +35,17 @@ Pass `--skill` to also copy the agent skill into `~/.claude/skills/vm-test`, or 
 ## Usage
 
 ```sh
-vmlab status                         # list running state, idle minutes and active keeps
-vmlab wayland create                 # build the Fedora GNOME guest from its cloud image
-vmlab wayland start                  # boot headless and wait for SSH
-vmlab wayland sync . my-project      # copy the current folder into ~/lab/my-project
-vmlab wayland test my-project -k gui # run pytest in the guest desktop session
-vmlab wayland shot /tmp/screen.png   # capture the guest screen
-vmlab wayland keep 2h "long build"   # pause idle stop for two hours
-vmlab wayland stop                   # shut the guest down cleanly
+vmlab status                              # list running state, idle minutes and active keeps
+vmlab wayland create                      # build the Fedora GNOME guest from its cloud image
+vmlab wayland start                       # boot headless and wait for SSH
+vmlab wayland sync . my-project           # copy the current folder into ~/lab/my-project
+vmlab wayland put ./app lab/app           # copy files or folders in; DEST works as with cp
+vmlab wayland get lab/out.log .           # copy files back from the guest
+vmlab wayland shot /tmp/s.png --scale 800 # capture the guest screen, then scale to 800 px
+vmlab wayland stop                        # shut the guest down cleanly
 ```
 
-Full reference: [usage](docs/usage.md), [configuration](docs/configuration.md), [guest setup](docs/guests.md) and the [vm-test agent skill](skills/vm-test/SKILL.md).
+`vmlab NAME test PROJECT` runs pytest in the guest. `vmlab NAME keep 2h "reason"` pauses idle stop. Full reference: [usage](docs/usage.md), [configuration](docs/configuration.md), [guest setup](docs/guests.md) and the [vm-test agent skill](skills/vm-test/SKILL.md).
 
 ## Contributing
 

@@ -40,16 +40,16 @@ When `data-dir` is unset, `vmlab` checks its own directory (checkout or unpacked
 
 With `remote-host` set, `vmlab` forwards commands to that SSH target unless `local-host` matches `uname -n` or `VMLAB_NO_REMOTE=1` is set.
 
-| Config key        | Environment variable    | Default              | Purpose                                          |
-|-------------------|-------------------------|----------------------|--------------------------------------------------|
-| `local-host`      | `VMLAB_LOCAL_HOST`      | (empty)              | Hostname (`uname -n`) of the VM host itself      |
-| `remote-host`     | `VMLAB_REMOTE_HOST`     | (empty)              | SSH target (`user@host` or SSH config alias)     |
-| `remote-proxy`    | `VMLAB_REMOTE_PROXY`    | (empty)              | SSH `ProxyCommand`, e.g. `tailscale nc %h %p`    |
-| `remote-ssh-opts` | `VMLAB_REMOTE_SSH_OPTS` | (empty)              | Extra space-separated SSH flags (e.g. `-p 2222`) |
-| `remote-bin`      | `VMLAB_REMOTE_BIN`      | `.local/bin/vmlab`   | Path to `vmlab` on the remote host               |
-| `remote-stage`    | `VMLAB_REMOTE_STAGE`    | `.cache/vmlab/stage` | Staging directory on the remote host for `sync`  |
+| Config key        | Environment variable    | Default              | Purpose                                                          |
+|-------------------|-------------------------|----------------------|------------------------------------------------------------------|
+| `local-host`      | `VMLAB_LOCAL_HOST`      | (empty)              | Hostname (`uname -n`) of the VM host itself                      |
+| `remote-host`     | `VMLAB_REMOTE_HOST`     | (empty)              | SSH target (`user@host` or SSH config alias)                     |
+| `remote-proxy`    | `VMLAB_REMOTE_PROXY`    | (empty)              | SSH `ProxyCommand`, e.g. `tailscale nc %h %p`                    |
+| `remote-ssh-opts` | `VMLAB_REMOTE_SSH_OPTS` | (empty)              | Extra space-separated SSH flags (e.g. `-p 2222`)                 |
+| `remote-bin`      | `VMLAB_REMOTE_BIN`      | `.local/bin/vmlab`   | Path to `vmlab` on the remote host                               |
+| `remote-stage`    | `VMLAB_REMOTE_STAGE`    | `.cache/vmlab/stage` | Staging directory on the remote host for `sync`, `put` and `get` |
 
-To share one config file across a VM host and a laptop, set both `local-host` and `remote-host`. On the VM host, `uname -n` matches `local-host` and commands run locally. On any other machine, `vmlab` forwards commands over SSH, stages `sync` directories via `rsync` and copies `shot` outputs back via `scp`.
+To share one config file across a VM host and a laptop, set both `local-host` and `remote-host`. On the VM host, `uname -n` matches `local-host` and commands run locally. On any other machine, `vmlab` forwards commands over SSH, stages `sync` directories and `put`/`get` files via `rsync`, and copies `shot` outputs back via `scp`.
 
 ### Windows guests (libvirt)
 

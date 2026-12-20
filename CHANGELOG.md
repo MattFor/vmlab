@@ -2,6 +2,13 @@
 
 All notable changes to VMLab are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `put SRC... DEST` and `get SRC... DEST` copy files and folders between the host and a guest (`scp -r`; DEST as with `cp`). Guest paths start at its home. Windows paths may use `/`.
+- `shot FILE [--crop WxH+X+Y] [--scale W]` crops and scales the screenshot after capture. Options work in any order.
+
 ## [1.0.1] - 02:03 CET 20-12-2026
 
 ### Fixed

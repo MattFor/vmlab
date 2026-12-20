@@ -4,7 +4,7 @@
 
 ## SSH key
 
-Create the SSH key pair that `vmlab` installs into Linux guests and uses for SSH, `sync` and `test`:
+Create the SSH key pair that `vmlab` installs into Linux guests and uses for SSH, `sync`, `put`, `get` and `test`:
 
 ```sh
 ssh-keygen -t ed25519 -f ~/.ssh/vmlab_ed25519 -N ""
@@ -62,7 +62,7 @@ Windows guests are libvirt domains under `libvirt-uri` (default `qemu:///system`
    - Install Win32-OpenSSH and add `~/.ssh/vmlab_ed25519.pub` to `C:\ProgramData\ssh\administrators_authorized_keys` (for administrators) or `%USERPROFILE%\.ssh\authorized_keys`.
    - To let GUI tests started over SSH appear on the desktop console, launch `sshd` inside the logged-in console session (for example from an `HKCU\...\Run` entry) instead of as a background Windows service.
    - Create `win-lab-dir` (default `C:\vmlab`) and optionally a Python virtual environment at `C:\vmlab\venv` with `pytest` installed for `vmlab win test`.
-   - If the Windows guest has no internet access, download Windows wheels on the host with `pip download --only-binary=:all: --platform win_amd64 ...`, copy them into the guest with `vmlab win sync` and install with `pip install --no-index --find-links`.
+   - If the Windows guest has no internet access, download Windows wheels on the host with `pip download --only-binary=:all: --platform win_amd64 ...`, copy them into the guest with `vmlab win put wheels C:/vmlab/wheels` and install with `pip install --no-index --find-links`.
 
 `win10` supports `start`, `gui`, `stop`, `shot`, `input` and `keep` without SSH.
 

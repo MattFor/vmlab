@@ -17,7 +17,7 @@
 
 # --- Remote-host forwarding (optional) ---
 # When remote-host is set and this host's `uname -n` differs from local-host,
-# vmlab runs every command on remote-host over SSH and stages sync folders there.
+# vmlab runs every command on remote-host over SSH and stages sync folders and put/get files there.
 # local-host = vm-host
 # remote-host = user@vm-host
 # remote-proxy = tailscale nc %h %p

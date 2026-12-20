@@ -1,11 +1,11 @@
 ---
 name: vm-test
-description: "Test a project on Windows 11, macOS or Linux (GNOME on Fedora or Ubuntu LTS, KDE Plasma, Cinnamon on X11, Hyprland, sway on Alpine musl, headless systemd) in local or remote test VMs with vmlab: start, sync code, run tests, take screenshots, drive GUI input, keep a VM up and stop it when done. Use for cross-platform checks, desktop environment bugs, path or shell differences, installers, packages and service units."
+description: "Test a project on Windows 11, macOS or Linux (GNOME on Fedora or Ubuntu LTS, KDE Plasma, Cinnamon on X11, Hyprland, sway on Alpine musl, headless systemd) in local or remote test VMs with vmlab: start, sync or put/get files, run tests, take screenshots, drive GUI input, keep a VM up and stop it when done. Use for cross-platform checks, desktop environment bugs, path or shell differences, installers, packages and service units."
 ---
 
 # VM test
 
-`vmlab` drives test VMs locally or over SSH on a configured VM host.
+`vmlab` drives test VMs locally or over SSH on a configured VM host. Run `vmlab -h` for the command summary.
 
 | Name       | Guest                    | Covers                                       |
 |------------|--------------------------|----------------------------------------------|
@@ -20,15 +20,15 @@ description: "Test a project on Windows 11, macOS or Linux (GNOME on Fedora or U
 | `alpine`   | Alpine, sway             | musl libc, OpenRC, no systemd or logind      |
 | `systemd`  | Headless Debian stable   | systemd units and services, Debian servers   |
 
-Run `vmlab -h` for the command summary. Guest setup, screen sizes and configuration keys are documented in `docs/guests.md` and `docs/configuration.md`.
+Guest setup, screen sizes and configuration keys are in `docs/guests.md` and `docs/configuration.md`.
 
-## Guest notes
+## Guest traps
 
 - macOS has no GNU `timeout`. Use `perl -e 'alarm shift; exec @ARGV' SECS CMD` when a timeout is needed.
-- `vmlab win ssh` runs PowerShell. Quote for PowerShell (`'...'` is literal, `$env:PATH`, `;` instead of `&&`).
+- `vmlab win ssh` runs PowerShell 5.1. Quote for PowerShell (`'...'` is literal, `$env:PATH`, `;` instead of `&&`).
 - Limit concurrent big guests (`mac`, `win`, `win10`) to what host memory allows.
-- For Linux desktop sweeps, run one or two guests at a time and stop each when done.
-- HiDPI scale commands for each Linux desktop live in `docs/guests.md`.
+
+To check a GUI app on every Linux desktop, take the guests two at a time and stop each when done. HiDPI scale commands for each desktop are in `docs/guests.md`.
 
 ## Idle stop
 
@@ -46,8 +46,8 @@ vmlab NAME keep 4h "reason"
 
 1. Run `vmlab status` and note which VMs are already running. Leave those running when you finish, and do not stop a VM with an active keep unless asked.
 2. Start the target VM headless with `vmlab NAME start`. It waits for SSH on SSH-capable guests. If `win` or `win10` reports that libvirt is off, start `libvirtd` on the VM host. Use `vmlab NAME gui` when a visible window is needed on the host display.
-3. Copy the project into the guest with `vmlab NAME sync DIR PROJECT`. This excludes `.git`, `.venv` and cache folders.
-4. Run checks with `vmlab NAME test PROJECT [ARGS]` for pytest, or `vmlab NAME ssh 'CMD'` for any command. On Linux guests, commands inherit the desktop session environment so GUI apps open on the guest screen. Use `vmlab NAME input` and `vmlab NAME shot FILE.png` for installers or dialogs without a CLI, and inspect every screenshot you take.
+3. Copy the project into the guest with `vmlab NAME sync DIR PROJECT`. This excludes `.git`, `.venv` and cache folders. Single files and build output go with `vmlab NAME put SRC... DEST` and come back with `vmlab NAME get SRC... DEST` (DEST as with cp). Do not type `scp` by hand.
+4. Run checks with `vmlab NAME test PROJECT [ARGS]` for pytest, or `vmlab NAME ssh 'CMD'` for any command. On Linux guests, commands inherit the desktop session environment so GUI apps open on the guest screen. Use `vmlab NAME input` and `vmlab NAME shot FILE` for installers or dialogs without a CLI, and inspect every screenshot you take. `shot FILE --crop WxH+X+Y --scale W` cuts and shrinks it in one step.
 5. Edit code on the host, sync again and re-run until the check passes on each requested platform.
 6. Stop every VM you started with `vmlab NAME stop`. That also clears its keep. Rely on `stop`, not on the idle timeout.
 
