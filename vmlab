@@ -114,6 +114,7 @@ find_data_dir() {
     fi
     for candidate in \
         "$script_dir" \
+        "$(dirname "$script_dir")/share/vmlab" \
         "${XDG_DATA_HOME:-$HOME/.local/share}/vmlab" \
         "/usr/local/share/vmlab" \
         "/usr/share/vmlab"; do
@@ -646,7 +647,9 @@ create_linux() {
             url=$(cfg "vm-$name-image-url" "VMLAB_VM_$(vm_env_key "$name")_IMAGE_URL" "")
             ;;
     esac
-    [ -n "$url" ] && [ "$url" != null ] || die "could not find $name's cloud image"
+    if [ -z "$url" ] || [ "$url" = null ]; then
+        die "could not find $name's cloud image"
+    fi
     mkdir -p "$isos_dir"
     img="$isos_dir/${url##*/}"
     echo "downloading $url"
@@ -818,8 +821,9 @@ keep() {
         echo "$vm: keep ended, the idle stop applies again"
         return
     fi
-    [[ $spec =~ ^([0-9]+)([mhd])$ ]] && [ "${BASH_REMATCH[1]}" -gt 0 ] \
-        || die "keep DURATION [REASON]: DURATION like 90m, 4h or 2d; or keep off"
+    if ! [[ $spec =~ ^([0-9]+)([mhd])$ ]] || [ "${BASH_REMATCH[1]}" -eq 0 ]; then
+        die "keep DURATION [REASON]: DURATION like 90m, 4h or 2d; or keep off"
+    fi
     case ${BASH_REMATCH[2]} in
         m) secs=60 ;;
         h) secs=3600 ;;

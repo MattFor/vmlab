@@ -2,6 +2,12 @@
 
 All notable changes to VMLab are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- An install with `--prefix` now finds its data files, so `vmlab --version` and the Linux guest templates work from it.
+
 ## [1.0.0] - 02:00 CET 20-12-2026
 
 ### Added
