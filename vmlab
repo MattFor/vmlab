@@ -16,7 +16,11 @@
 #   vmlab SSH-OS ssh [CMD...]                  shell or one command (Windows: PowerShell, macOS: zsh, Linux: bash)
 #   vmlab SSH-OS sync DIR NAME                 copy DIR (no .git/.venv/caches) into the guest lab folder
 #   vmlab SSH-OS test NAME [ARGS]              run pytest in that copy with PYTHONPATH=src
-#   vmlab OS shot FILE.png                     take a screenshot of the VM's screen
+#   vmlab SSH-OS put SRC... DEST               copy local files or folders into the guest; DEST works as with cp
+#   vmlab SSH-OS get SRC... DEST               copy from the guest to local DEST (guest paths start at its home;
+#                                              Windows: C:/...)
+#   vmlab OS shot FILE.png [--crop WxH+X+Y] [--scale W]
+#                                              take a screenshot of the VM's screen, crop it, then scale to width W
 #   vmlab OS input STEPS...                    click X Y | dclick X Y | rclick X Y | move X Y | drag X1 Y1 X2 Y2
 #                                              | key ctrl-l | down KEY | up KEY | wheel N | type TEXT | wait S
 #   vmlab LINUX-OS create                      build (or rebuild) a Linux guest from its upstream cloud image
@@ -66,6 +70,55 @@ expand_path() {
 lab_name() {
     [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
         || die "NAME must be one folder name (letters, digits, . _ -): $1"
+}
+
+# shot FILE [--crop WxH+X+Y] [--scale W], options in any order; sets shot_file, shot_crop, shot_scale
+parse_shot_args() {
+    shot_file='' shot_crop='' shot_scale=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --crop)
+                [[ ${2:-} =~ ^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$ ]] || die "--crop WxH+X+Y"
+                shot_crop=$2
+                shift 2
+                ;;
+            --scale)
+                [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || die "--scale W (a width in pixels)"
+                shot_scale=$2
+                shift 2
+                ;;
+            *)
+                [ -z "$shot_file" ] || die "shot takes one FILE"
+                shot_file=$1
+                shift
+                ;;
+        esac
+    done
+    [ -n "$shot_file" ] || die "shot FILE.png [--crop WxH+X+Y] [--scale W]"
+}
+
+# put|get SRC... DEST: the checks that need no VM
+xfer_check() {
+    local dir=$1 s n seen=' '
+    shift
+    [ $# -ge 2 ] || die "$dir SRC... DEST"
+    if [ "$dir" = put ]; then
+        for s in "${@:1:$#-1}"; do
+            [ -e "$s" ] || die "$s: no such file or folder"
+            n=$(basename -- "${s%/}")
+            [[ $seen == *" $n "* ]] && die "two sources are named $n"
+            seen+="$n "
+        done
+    elif [ $# -gt 2 ] && [ ! -d "${!#}" ]; then
+        die "${!#}: no such folder (several sources need one)"
+    fi
+}
+
+# scp reads a backslash as an escape; Windows also takes /
+scp_path() {
+    local os=$1 target=$2 path=$3
+    [ "$os" = win ] && path=${path//\\//}
+    printf '%s:%s\n' "$target" "$path"
 }
 
 conf_lookup() {
@@ -244,6 +297,18 @@ forward_remote() {
         ssh_opts+=("${extra_opts[@]}")
     fi
 
+    # scp takes the port as -P
+    local scp_opts=() o
+    for o in "${ssh_opts[@]}"; do
+        if [ "$o" = -p ]; then scp_opts+=(-P); else scp_opts+=("$o"); fi
+    done
+
+    # Bad arguments fail here, before any connection
+    case ${2:-} in
+        shot) parse_shot_args "${@:3}" ;;
+        put | get) xfer_check "$2" "${@:3}" ;;
+    esac
+
     [ "${2:-}" = ssh ] && [ $# -eq 2 ] && nin=()
     ssh -n "${ssh_opts[@]}" "$remote_host" true 2>/dev/null \
         || die "remote host '$remote_host' is not reachable over SSH"
@@ -251,26 +316,54 @@ forward_remote() {
     local q_bin q_stage q_os q_name
     q_bin=$(printf '%q' "$remote_bin")
     q_stage=$(printf '%q' "$remote_stage")
+    q_os=$(printf '%q' "${1:-}")
 
     if [ "${2:-}" = sync ] && [ $# -eq 4 ]; then
         lab_name "$4"
         [ -d "$3" ] || die "directory not found: $3"
-        q_os=$(printf '%q' "$1")
         q_name=$(printf '%q' "$4")
         ssh -n "${ssh_opts[@]}" "$remote_host" "mkdir -p $q_stage"
         rsync -a --delete "${excludes[@]}" -e "ssh ${ssh_opts[*]@Q}" "$3/" "$remote_host:$remote_stage/$4/"
         exec ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os sync $q_stage/$q_name $q_name"
     fi
 
-    if [ "${2:-}" = shot ] && [ $# -eq 3 ]; then
-        local remote_shot="${remote_stage%/}/.shot-$$.png" q_shot
-        q_os=$(printf '%q' "$1")
+    if [ "${2:-}" = shot ]; then
+        # The remote host captures, crops and scales; the file comes back here
+        local remote_shot="${remote_stage%/}/.shot-$$.png" q_shot args
+        args=("$remote_shot")
+        [ -n "$shot_crop" ] && args+=(--crop "$shot_crop")
+        [ -n "$shot_scale" ] && args+=(--scale "$shot_scale")
         q_shot=$(printf '%q' "$remote_shot")
-        ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os shot $q_shot" >/dev/null
-        mkdir -p "$(dirname "$3")"
-        scp "${ssh_opts[@]}" -q "$remote_host:$remote_shot" "$3"
+        ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os shot ${args[*]@Q}" >/dev/null
+        mkdir -p "$(dirname "$shot_file")"
+        scp "${scp_opts[@]}" -q "$remote_host:$remote_shot" "$shot_file"
         ssh -n "${ssh_opts[@]}" "$remote_host" "rm -f $q_shot" >/dev/null 2>&1 || true
-        echo "$3"
+        echo "$shot_file"
+        exit 0
+    fi
+
+    if [ "${2:-}" = put ] || [ "${2:-}" = get ]; then
+        # Staged in a folder on the remote host, which then copies to or from the guest
+        local t="${remote_stage%/}/xfer-$$" q_t srcs=("${@:3:$#-3}") last=${!#} names=() s rm_cmd
+        q_t=$(printf '%q' "$t")
+        rm_cmd="rm -rf $q_t"
+        # shellcheck disable=SC2064 # expand now: the trap runs after these locals are gone
+        trap "ssh -n ${ssh_opts[*]@Q} ${remote_host@Q} ${rm_cmd@Q} >/dev/null 2>&1 || true" EXIT
+        ssh -n "${ssh_opts[@]}" "$remote_host" "$rm_cmd && mkdir -p $q_t"
+        if [ "$2" = put ]; then
+            for s in "${srcs[@]}"; do names+=("$t/$(basename -- "${s%/}")"); done
+            rsync -a -e "ssh ${ssh_opts[*]@Q}" -- "${srcs[@]%/}" "$remote_host:$t/"
+            ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os put ${names[*]@Q} ${last@Q}"
+        else
+            ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os get ${srcs[*]@Q} $q_t/" >/dev/null
+            if [ ${#srcs[@]} -eq 1 ] && [ ! -d "$last" ] && [[ $last != */ ]]; then
+                s=${srcs[0]//\\//}
+                scp -rq "${scp_opts[@]}" "$remote_host:$t/$(basename -- "${s%/}")" "$last"
+            else
+                scp -rq "${scp_opts[@]}" "$remote_host:$t/*" "$last/"
+            fi
+            echo "copied ${#srcs[@]} item(s) from $1 to $last"
+        fi
         exit 0
     fi
 
@@ -967,6 +1060,25 @@ sync_dir() {
     echo "synced $dir -> $os:$name"
 }
 
+# scp -r, so DEST works as with cp. Guest paths start at its home.
+xfer() {
+    local os=$1 dir=$2 a dest=() args=()
+    shift 2
+    xfer_check "$dir" "$@"
+    read -r -a dest <<<"$(remote "$os")"
+    local port=${dest[1]} target=${dest[2]} last=${!#}
+    for a in "${@:1:$#-1}"; do
+        if [ "$dir" = put ]; then args+=("$a"); else args+=("$(scp_path "$os" "$target" "$a")"); fi
+    done
+    if [ "$dir" = put ]; then args+=("$(scp_path "$os" "$target" "$last")"); else args+=("$last"); fi
+    scp -rq "${opts[@]}" -P "$port" "${args[@]}"
+    if [ "$dir" = put ]; then
+        echo "copied $(($# - 1)) item(s) to $os:$last"
+    else
+        echo "copied $(($# - 1)) item(s) from $os to $last"
+    fi
+}
+
 # gvnccapture reads a VNC password only from a terminal: run it on a pty and answer once it turned echo off
 vnc_capture() {
     python3 -I - "$@" <<'EOF'
@@ -1130,9 +1242,17 @@ main() {
                 on "$os" "cd ~/$guest_lab_dir/$name && PYTHONPATH=src ../venv/bin/python -m pytest -p no:cacheprovider $*"
             fi
             ;;
+        put | get) xfer "$os" "$cmd" "$@" ;;
         shot)
-            [ $# -eq 1 ] || die "shot FILE.png"
-            shot "$os" "$1"
+            parse_shot_args "$@"
+            shot "$os" "$shot_file" >/dev/null
+            if [ -n "$shot_crop$shot_scale" ]; then
+                local im=()
+                [ -n "$shot_crop" ] && im+=(-crop "$shot_crop" +repage)
+                [ -n "$shot_scale" ] && im+=(-resize "${shot_scale}x")
+                magick "$shot_file" "${im[@]}" "$shot_file"
+            fi
+            echo "$shot_file"
             ;;
         create)
             [ $# -eq 0 ] || die "create takes no extra arguments"
