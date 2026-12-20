@@ -1,0 +1,55 @@
+#cloud-config
+# vmlab ubuntu: Ubuntu LTS (the one before the newest) with GNOME on Wayland, autologin as lab.
+# Built by `vmlab ubuntu create`.
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - '@PUBKEY@'
+write_files:
+  - path: /etc/profile.d/lab-session.sh
+    content: |
+      # vmlab sources this before each ssh command, so GUI apps reach the desktop session
+      [ -n "$SSH_CONNECTION" ] || return 0
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+      # GNOME gives the user manager its session variables (DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, ...)
+      eval "$(systemctl --user show-environment 2>/dev/null | sed -n -E \
+        's/^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|GNOME_SHELL_SESSION_MODE)=/export &/p')"
+  # Packages installed later keep these and write .dpkg-dist copies
+  - path: /etc/gdm3/custom.conf
+    content: |
+      [daemon]
+      AutomaticLoginEnable=True
+      AutomaticLogin=lab
+      WaylandEnable=true
+  - path: /etc/dconf/profile/user
+    content: |
+      user-db:user
+      system-db:local
+  # No idle blanking or lock screen: screenshots stay clean
+  - path: /etc/dconf/db/local.d/00-vmlab
+    content: |
+      [org/gnome/desktop/session]
+      idle-delay=uint32 0
+      [org/gnome/desktop/screensaver]
+      lock-enabled=false
+      [org/gnome/settings-daemon/plugins/power]
+      sleep-inactive-ac-type='nothing'
+package_update: true
+runcmd:
+  # No first-run wizard, crash reporter or Firefox snap; no update popups or background upgrades.
+  # confold keeps the custom.conf above instead of stopping at dpkg's question.
+  - >-
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-confold
+    ubuntu-desktop-minimal python3-tk python3-venv git gnome-initial-setup- apport-gtk- firefox-
+  - DEBIAN_FRONTEND=noninteractive apt-get purge -y update-notifier update-manager unattended-upgrades
+  - systemctl disable apt-daily.timer apt-daily-upgrade.timer
+  # NetworkManager takes the link over from networkd, whose wait then holds the boot for 2 minutes
+  - systemctl disable systemd-networkd-wait-online.service
+  - snap refresh --hold || true
+  - dconf update
+  - systemctl set-default graphical.target
+  - su - lab -c 'mkdir -p ~/lab && python3 -m venv ~/lab/venv && ~/lab/venv/bin/pip install -q pytest'

@@ -1,0 +1,36 @@
+#cloud-config
+# vmlab hyprland: Arch Linux with Hyprland, started by autologin on tty1. Built by `vmlab hyprland create`.
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - '@PUBKEY@'
+write_files:
+  - path: /etc/profile.d/lab-session.sh
+    content: |
+      # vmlab sources this before each ssh command, so GUI apps reach the desktop session
+      [ -n "$SSH_CONNECTION" ] || return 0
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus DISPLAY=:0 XDG_SESSION_TYPE=wayland
+      for s in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do [ -S "$s" ] && export WAYLAND_DISPLAY=${s##*/} && break; done
+      [ -d "$XDG_RUNTIME_DIR/hypr" ] && export HYPRLAND_INSTANCE_SIGNATURE=$(ls -t "$XDG_RUNTIME_DIR/hypr" | head -n 1)
+  - path: /etc/profile.d/zz-hyprland.sh
+    content: |
+      [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = /dev/tty1 ] && exec "$(command -v start-hyprland || echo Hyprland)"
+  - path: /etc/systemd/system/getty@tty1.service.d/autologin.conf
+    content: |
+      [Service]
+      ExecStart=
+      ExecStart=-/sbin/agetty -o '-p -f -- \\u' --noclear --autologin lab %I $TERM
+runcmd:
+  - pacman-key --init
+  - pacman-key --populate archlinux
+  - pacman -Syu --noconfirm hyprland kitty xdg-desktop-portal-hyprland ttf-dejavu mesa tk git
+  - |
+    su - lab -c '
+      mkdir -p ~/lab ~/.config/hypr
+      cp /usr/share/hypr/hyprland.lua ~/.config/hypr/hyprland.lua
+      echo "hl.config({ cursor = { no_hardware_cursors = true }, ecosystem = { no_update_news = true, no_donation_nag = true } })" >> ~/.config/hypr/hyprland.lua
+      python3 -m venv ~/lab/venv && ~/lab/venv/bin/pip install -q pytest'

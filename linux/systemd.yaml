@@ -1,0 +1,13 @@
+#cloud-config
+# vmlab systemd: headless Debian stable, a common systemd server base. Built by `vmlab systemd create`.
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - '@PUBKEY@'
+package_update: true
+packages: [python3-venv, git]
+runcmd:
+  - su - lab -c 'mkdir -p ~/lab && python3 -m venv ~/lab/venv && ~/lab/venv/bin/pip install -q pytest'

@@ -1,0 +1,66 @@
+#cloud-config
+# vmlab wayland: Fedora with GNOME on Wayland, autologin as lab. Built by `vmlab wayland create`.
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - '@PUBKEY@'
+write_files:
+  - path: /etc/profile.d/lab-session.sh
+    content: |
+      # vmlab sources this before each ssh command, so GUI apps reach the desktop session
+      [ -n "$SSH_CONNECTION" ] || return 0
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus DISPLAY=:0 XDG_SESSION_TYPE=wayland
+      for s in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do [ -S "$s" ] && export WAYLAND_DISPLAY=${s##*/} && break; done
+      for a in "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*; do [ -f "$a" ] && export XAUTHORITY=$a; done
+  # Packages installed later keep these and write .rpmnew copies
+  - path: /etc/gdm/custom.conf
+    content: |
+      [daemon]
+      AutomaticLoginEnable=True
+      AutomaticLogin=lab
+      WaylandEnable=true
+  - path: /etc/dconf/profile/user
+    content: |
+      user-db:user
+      system-db:local
+  # No idle blanking, lock screen or welcome tour: screenshots stay clean
+  - path: /etc/dconf/db/local.d/00-vmlab
+    content: |
+      [org/gnome/desktop/session]
+      idle-delay=uint32 0
+      [org/gnome/desktop/screensaver]
+      lock-enabled=false
+      [org/gnome/settings-daemon/plugins/power]
+      sleep-inactive-ac-type='nothing'
+      [org/gnome/shell]
+      welcome-dialog-last-shown-version='999'
+  # GNOME opens the overview at login, which hides test windows: close it once the shell is up
+  - path: /usr/local/bin/vmlab-close-overview
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      sleep 5
+      exec gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive "<false>"
+  - path: /etc/xdg/autostart/vmlab-close-overview.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=vmlab close overview
+      Exec=/usr/local/bin/vmlab-close-overview
+      NoDisplay=true
+runcmd:
+  # Use Fedora's primary server to avoid slow metalink redirects
+  - >-
+    dnf -y --setopt=max_parallel_downloads=10 --setopt=fedora.metalink= --setopt=updates.metalink=
+    '--setopt=fedora.baseurl=https://dl.fedoraproject.org/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/'
+    '--setopt=updates.baseurl=https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/'
+    install @workstation-product-environment python3-tkinter git
+  - dnf -y remove gnome-tour gnome-initial-setup
+  - dconf update
+  - systemctl set-default graphical.target
+  - su - lab -c 'mkdir -p ~/lab && python3 -m venv ~/lab/venv && ~/lab/venv/bin/pip install -q pytest'

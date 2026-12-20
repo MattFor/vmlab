@@ -1,0 +1,62 @@
+#cloud-config
+# vmlab kde: openSUSE Tumbleweed with KDE Plasma on Wayland, autologin as lab. Built by `vmlab kde create`.
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - '@PUBKEY@'
+write_files:
+  - path: /etc/profile.d/lab-session.sh
+    content: |
+      # vmlab sources this before each ssh command, so GUI apps reach the desktop session
+      [ -n "$SSH_CONNECTION" ] || return 0
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+      # Plasma gives the user manager its session variables (DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, ...)
+      eval "$(systemctl --user show-environment 2>/dev/null | sed -n -E \
+        's/^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|KDE_FULL_SESSION|KDE_SESSION_VERSION)=/export &/p')"
+  # No lock screen, idle blanking, wallet prompt or file indexer: screenshots stay clean and the guest idles
+  - path: /etc/xdg/kscreenlockerrc
+    content: |
+      [Daemon]
+      Autolock=false
+      LockOnResume=false
+  - path: /etc/xdg/powerdevilrc
+    content: |
+      [AC][Display]
+      DimDisplayWhenIdle=false
+      TurnOffDisplayWhenIdle=false
+      [AC][SuspendAndShutdown]
+      AutoSuspendAction=0
+  - path: /etc/xdg/kwalletrc
+    content: |
+      [Wallet]
+      Enabled=false
+      First Use=false
+  - path: /etc/xdg/baloofilerc
+    content: |
+      [Basic Settings]
+      Indexing-Enabled=false
+runcmd:
+  # Use openSUSE's primary server to avoid slow mirror redirects
+  - sed -i -E 's#^baseurl=https?://(download|cdn)\.opensuse\.org/#baseurl=https://downloadcontent.opensuse.org/#' /etc/zypp/repos.d/*.repo
+  - zypper -n --gpg-auto-import-keys refresh
+  - zypper -n install -t pattern kde_plasma
+  # The Minimal-VM image installs no recommended packages (/usr/etc/zypp/zypp.conf.d/50-no-recommends.conf).
+  # A desktop install has the GTK portal backend: without it GTK 4 gets no icon theme and draws missing icons.
+  - zypper -n install sddm xdg-desktop-portal-gtk python3-tk git
+  # First-run and update popups
+  - >-
+    rpm -q --qf '%{NAME}\n' plasma6-welcome opensuse-welcome opensuse-welcome-launcher discover6-notifier PackageKit
+    | grep -v ' ' | xargs -r zypper -n remove -u
+  # Autologin into the Plasma Wayland session, whatever its file is called in this release
+  - mkdir -p /etc/sddm.conf.d
+  - >-
+    printf '[Autologin]\nUser=lab\nSession=%s\n' "$(basename "$(ls /usr/share/wayland-sessions/plasma*.desktop | head -n 1)")"
+    > /etc/sddm.conf.d/50-vmlab.conf
+  - sed -i 's/^DISPLAYMANAGER_AUTOLOGIN=.*/DISPLAYMANAGER_AUTOLOGIN="lab"/' /etc/sysconfig/displaymanager
+  - systemctl set-default graphical.target
+  # SELinux refuses su from cloud-init here: build the venv as root, then hand it to lab
+  - lab_home=$(getent passwd lab | cut -d: -f6) && python3 -m venv "$lab_home/lab/venv" && "$lab_home/lab/venv/bin/pip" install -q pytest && chown -R lab:lab "$lab_home/lab"

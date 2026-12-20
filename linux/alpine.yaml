@@ -1,0 +1,68 @@
+#cloud-config
+# vmlab alpine: Alpine Linux (musl, OpenRC, no systemd) with sway, started by autologin on tty1.
+# Built by `vmlab alpine create`.
+# bash and sudo before the users module: lab's shell and its sudoers entry need them
+bootcmd:
+  - command -v bash >/dev/null && command -v sudo >/dev/null || apk add bash sudo
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    # Alpine's sshd (no PAM) refuses a key login to a locked account; "*" allows only the key
+    lock_passwd: false
+    hashed_passwd: '*'
+    groups: [video, input]
+    ssh_authorized_keys:
+      - '@PUBKEY@'
+write_files:
+  - path: /etc/profile.d/lab-session.sh
+    content: |
+      # vmlab sources this before each ssh command, so GUI apps reach the desktop session
+      [ -n "$SSH_CONNECTION" ] || return 0
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus DISPLAY=:0
+      export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
+      for s in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do [ -S "$s" ] && export WAYLAND_DISPLAY=${s##*/} && break; done
+      for s in "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; do [ -S "$s" ] && export SWAYSOCK=$s; done
+  # No logind: the runtime folder comes from OpenRC's local service, the session bus has a fixed address
+  - path: /etc/local.d/lab-runtime.start
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      install -d -m 700 -o lab -g lab /run/user/$(id -u lab)
+  - path: /etc/profile.d/zz-sway.sh
+    content: |
+      if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = /dev/tty1 ]; then
+        export XDG_RUNTIME_DIR=/run/user/$(id -u) XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
+        export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus WLR_NO_HARDWARE_CURSORS=1
+        dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
+        exec sway 2>"$XDG_RUNTIME_DIR/sway.log"
+      fi
+packages:
+  [
+    sway,
+    foot,
+    xwayland,
+    seatd,
+    dbus,
+    mesa-dri-gallium,
+    font-dejavu,
+    openssh-sftp-server,
+    util-linux-misc,
+    python3,
+    python3-tkinter,
+    git
+  ]
+runcmd:
+  # mdev gives libinput no device data, so sway finds no input and exits
+  - setup-devd udev
+  - addgroup lab seat
+  - rc-update add seatd default
+  - rc-update add dbus default
+  - rc-update add local default
+  # cloud-getty rewrites inittab at each boot and would drop the autologin
+  - rc-update del cloud-getty boot
+  - sed -i 's|^tty1::.*|tty1::respawn:/bin/login -f lab|' /etc/inittab
+  - su - lab -c 'mkdir -p ~/lab && python3 -m venv ~/lab/venv && ~/lab/venv/bin/pip install -q pytest'
+  # Later boots have no seed: cloud-init would wait minutes on cloud metadata servers and make new host keys
+  - touch /etc/cloud/cloud-init.disabled

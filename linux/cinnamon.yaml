@@ -1,0 +1,43 @@
+#cloud-config
+# vmlab cinnamon: Debian stable with Cinnamon on X11 (Linux Mint's desktop), autologin as lab.
+# Built by `vmlab cinnamon create`.
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - '@PUBKEY@'
+write_files:
+  - path: /etc/profile.d/lab-session.sh
+    content: |
+      # vmlab sources this before each ssh command, so GUI apps reach the desktop session
+      [ -n "$SSH_CONNECTION" ] || return 0
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority
+      # The X session gives the user manager its variables (DISPLAY, XAUTHORITY, ...)
+      eval "$(systemctl --user show-environment 2>/dev/null | sed -n -E \
+        's/^(DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP)=/export &/p')"
+  - path: /etc/lightdm/lightdm.conf.d/50-vmlab.conf
+    content: |
+      [Seat:*]
+      autologin-user=lab
+      autologin-session=cinnamon
+  # No idle blanking, lock screen or display sleep: screenshots stay clean
+  - path: /usr/share/glib-2.0/schemas/90-vmlab.gschema.override
+    content: |
+      [org.cinnamon.desktop.session]
+      idle-delay=0
+      [org.cinnamon.desktop.screensaver]
+      lock-enabled=false
+      [org.cinnamon.settings-daemon.plugins.power]
+      sleep-display-ac=0
+      sleep-inactive-ac-timeout=0
+package_update: true
+runcmd:
+  - >-
+    DEBIAN_FRONTEND=noninteractive apt-get install -y cinnamon-core lightdm python3-tk python3-venv git
+    gnome-software- package-update-indicator-
+  - glib-compile-schemas /usr/share/glib-2.0/schemas
+  - systemctl set-default graphical.target
+  - su - lab -c 'mkdir -p ~/lab && python3 -m venv ~/lab/venv && ~/lab/venv/bin/pip install -q pytest'
