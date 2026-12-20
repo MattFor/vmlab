@@ -2,7 +2,7 @@
 
 All notable changes to VMLab are documented in this file.
 
-## [Unreleased]
+## [1.0.1] - 02:03 CET 20-12-2026
 
 ### Fixed
 
@@ -19,4 +19,5 @@ All notable changes to VMLab are documented in this file.
 - Configuration via `${XDG_CONFIG_HOME:-~/.config}/vmlab/config` and `VMLAB_*` environment variables, including optional SSH remote-host forwarding.
 - QMP and HMP helper scripts (`drivers/qmp-input.py`, `drivers/win-input.py`, `drivers/mac-monitor.py`), GNOME HiDPI helper (`guest/gnome-scale.py`) and agent skill (`skills/vm-test/SKILL.md`).
 
+[1.0.1]: https://github.com/MattFor/vmlab/releases/tag/v1.0.1
 [1.0.0]: https://github.com/MattFor/vmlab/releases/tag/v1.0.0
