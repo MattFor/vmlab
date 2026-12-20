@@ -1,0 +1,72 @@
+# vmlab configuration: copy to ${XDG_CONFIG_HOME:-~/.config}/vmlab/config.
+# Lines use key=value. Environment variables (VMLAB_*) override entries here.
+# With no config file, vmlab runs locally with XDG defaults.
+
+# --- Paths ---
+# images-dir = ~/.local/share/vmlab/images
+# isos-dir = ~/.local/share/vmlab/isos
+# data-dir = ~/.local/share/vmlab
+# state-dir = ~/.cache/vmlab
+# ssh-key = ~/.ssh/vmlab_ed25519
+
+# --- Idle stop ---
+# idle-min = 30
+# idle-cpu-linux = 50
+# idle-cpu-win = 200
+# idle-cpu-mac = 400
+
+# --- Remote-host forwarding (optional) ---
+# When remote-host is set and this host's `uname -n` differs from local-host,
+# vmlab runs every command on remote-host over SSH and stages sync folders there.
+# local-host = vm-host
+# remote-host = user@vm-host
+# remote-proxy = tailscale nc %h %p
+# remote-ssh-opts =
+# remote-bin = .local/bin/vmlab
+# remote-stage = .cache/vmlab/stage
+
+# --- Guest isolation (Linux guests) ---
+# net = passt
+# passt-if4 =
+# passt-dns =
+# console-password = on
+
+# --- Windows guests (libvirt) ---
+# libvirt-uri = qemu:///system
+# win-domain = Windows 11
+# win10-domain = Windows 10
+# win-user = Administrator
+# win-ssh-port = 22
+# win-lab-dir = C:\vmlab
+# win-screen = 1280x800
+
+# --- macOS guest (quickemu) ---
+# mac-name = macos-sequoia
+# mac-dir = ~/.local/share/vmlab/images/macos-sequoia
+# mac-conf = ~/.local/share/vmlab/images/macos-sequoia.conf
+# mac-user = lab
+# mac-ssh-port = 22220
+# mac-spice-port = 5930
+# mac-screen = 1920x1080
+
+# --- Linux guests ---
+# linux-vms = wayland hyprland systemd kde ubuntu cinnamon alpine
+# linux-user = lab
+# guest-lab-dir = lab
+# linux-screen = 1920x1080
+
+# Global overrides for all Linux guests (empty keeps each guest's default):
+# linux-mem = 4G
+# linux-cpus = 4
+# linux-disk = 30G
+
+# Per-guest overrides:
+# vm-wayland-mem = 8G
+# vm-wayland-cpus = 8
+# vm-wayland-disk = 40G
+# vm-wayland-ssh-port = 22221
+# vm-wayland-spice-port = 5931
+# vm-wayland-video = gl
+
+# Or override a full 6-field Linux guest spec (SSH_PORT SPICE_PORT MEM CPUS VIDEO DISK):
+# vm-wayland = 22221 5931 8G 8 gl 40G

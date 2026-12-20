@@ -1,0 +1,1166 @@
+#!/usr/bin/env bash
+# vmlab: manage local or remote test VMs (Windows, macOS and Linux).
+#   win = Windows 11, win10 = Windows 10, mac = macOS,
+#   Linux: wayland = Fedora GNOME on Wayland, hyprland = Arch Hyprland, systemd = headless Debian,
+#   kde = openSUSE Tumbleweed KDE Plasma on Wayland, ubuntu = Ubuntu LTS GNOME,
+#   cinnamon = Debian Cinnamon on X11, alpine = Alpine (musl, OpenRC) with sway
+# With no remote-host configured, commands run locally. With remote-host set (and not on local-host),
+# commands forward over SSH and sync stages DIR on the remote host first.
+# OS below is any configured VM; SSH-OS is all but win10.
+#   vmlab status                               show each VM's state, idle minutes and keeps
+#   vmlab OS start [--gui]                     start headless (waits for SSH) or with a window
+#   vmlab OS gui                               start (if off) and open or attach its GUI window
+#   vmlab OS stop                              shut down cleanly (also ends its keep)
+#   vmlab all stop [--force]                   shut every VM down; kept ones only with --force
+#   vmlab OS keep DURATION [REASON]            exempt from idle stop for 90m, 4h, 2d; `keep off` ends it
+#   vmlab SSH-OS ssh [CMD...]                  shell or one command (Windows: PowerShell, macOS: zsh, Linux: bash)
+#   vmlab SSH-OS sync DIR NAME                 copy DIR (no .git/.venv/caches) into the guest lab folder
+#   vmlab SSH-OS test NAME [ARGS]              run pytest in that copy with PYTHONPATH=src
+#   vmlab OS shot FILE.png                     take a screenshot of the VM's screen
+#   vmlab OS input STEPS...                    click X Y | dclick X Y | rclick X Y | move X Y | drag X1 Y1 X2 Y2
+#                                              | key ctrl-l | down KEY | up KEY | wheel N | type TEXT | wait S
+#   vmlab LINUX-OS create                      build (or rebuild) a Linux guest from its upstream cloud image
+#   vmlab --version                            print the vmlab version
+# Idle stop: a VM nobody used for idle-min minutes (default 30) shuts down cleanly.
+#   Activity is a vmlab command for it (not status), an open SSH session or viewer, or a busy QEMU process.
+#   Config: ${XDG_CONFIG_HOME:-~/.config}/vmlab/config (override with VMLAB_CONFIG).
+set -euo pipefail
+
+die() {
+    echo "vmlab: $*" >&2
+    exit 1
+}
+
+usage() {
+    sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"
+}
+
+trim() {
+    local s=$1
+    s=${s#"${s%%[![:space:]]*}"}
+    s=${s%"${s##*[![:space:]]}"}
+    printf '%s' "$s"
+}
+
+strip_quotes() {
+    local s=$1
+    if [[ $s == \"*\" && ${#s} -ge 2 ]]; then
+        s=${s#\"}
+        s=${s%\"}
+    elif [[ $s == \'*\' && ${#s} -ge 2 ]]; then
+        s=${s#\'}
+        s=${s%\'}
+    fi
+    printf '%s' "$s"
+}
+
+expand_path() {
+    case $1 in
+        \~) printf '%s\n' "$HOME" ;;
+        \~/*) printf '%s/%s\n' "$HOME" "${1#\~/}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# NAME is one folder in the guest lab folder: a path separator would sync or delete outside it.
+lab_name() {
+    [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+        || die "NAME must be one folder name (letters, digits, . _ -): $1"
+}
+
+conf_lookup() {
+    local key=$1 found=0 result="" line k v
+    [ -r "$config" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=$(trim "$line")
+        [ -n "$line" ] || continue
+        [[ $line == \#* ]] && continue
+        [[ $line == *=* ]] || continue
+        k=$(trim "${line%%=*}")
+        if [ "$k" = "$key" ]; then
+            v=$(trim "${line#*=}")
+            result=$(strip_quotes "$v")
+            found=1
+        fi
+    done <"$config"
+    [ "$found" -eq 1 ] || return 1
+    printf '%s' "$result"
+}
+
+conf() {
+    conf_lookup "$1" || true
+}
+
+# Precedence: environment variable (even when set empty) > config file > default.
+cfg() {
+    local key=$1 env_name=$2 default=$3 val
+    if [ -n "$env_name" ] && [ -n "${!env_name+x}" ]; then
+        printf '%s' "${!env_name}"
+        return 0
+    fi
+    if val=$(conf_lookup "$key"); then
+        printf '%s' "$val"
+        return 0
+    fi
+    printf '%s' "$default"
+}
+
+find_data_dir() {
+    local configured candidate
+    configured=$(cfg data-dir VMLAB_DATA_DIR "")
+    if [ -n "$configured" ]; then
+        expand_path "$configured"
+        return 0
+    fi
+    for candidate in \
+        "$script_dir" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/vmlab" \
+        "/usr/local/share/vmlab" \
+        "/usr/share/vmlab"; do
+        if [ -d "$candidate/linux" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/vmlab"
+}
+
+driver_path() {
+    local name=$1
+    if [ -f "$data_dir/drivers/$name" ]; then
+        printf '%s\n' "$data_dir/drivers/$name"
+    else
+        printf '%s\n' "$data_dir/$name"
+    fi
+}
+
+print_version() {
+    local f v=unknown
+    for f in "$script_dir/VERSION" "$data_dir/VERSION"; do
+        if [ -r "$f" ]; then
+            v=$(trim "$(<"$f")")
+            break
+        fi
+    done
+    echo "vmlab $v"
+}
+
+init_config() {
+    self=$(readlink -f "${BASH_SOURCE[0]}")
+    script_dir=$(dirname "$self")
+    config=${VMLAB_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/vmlab/config}
+    data_dir=$(find_data_dir)
+
+    local default_data=${XDG_DATA_HOME:-$HOME/.local/share}/vmlab
+    local default_cache=${XDG_CACHE_HOME:-$HOME/.cache}/vmlab
+
+    images_dir=$(expand_path "$(cfg images-dir VMLAB_IMAGES_DIR "$default_data/images")")
+    isos_dir=$(expand_path "$(cfg isos-dir VMLAB_ISOS_DIR "$default_data/isos")")
+    state=$(expand_path "$(cfg state-dir VMLAB_STATE_DIR "$default_cache")")
+    key=$(expand_path "$(cfg ssh-key VMLAB_SSH_KEY "$HOME/.ssh/vmlab_ed25519")")
+
+    idle_min=$(cfg idle-min VMLAB_IDLE_MIN "30")
+    if [ "$idle_min" != off ] && ! [[ $idle_min =~ ^[0-9]+$ ]]; then
+        die "idle-min must be a non-negative integer or 'off': $idle_min"
+    fi
+    idle_cpu_linux=$(cfg idle-cpu-linux VMLAB_IDLE_CPU_LINUX "50")
+    idle_cpu_win=$(cfg idle-cpu-win VMLAB_IDLE_CPU_WIN "200")
+    idle_cpu_mac=$(cfg idle-cpu-mac VMLAB_IDLE_CPU_MAC "400")
+
+    libvirt_uri=$(cfg libvirt-uri VMLAB_LIBVIRT_URI "qemu:///system")
+    virsh=(virsh -c "$libvirt_uri")
+    domain_win=$(cfg win-domain VMLAB_WIN_DOMAIN "Windows 11")
+    domain_win10=$(cfg win10-domain VMLAB_WIN10_DOMAIN "Windows 10")
+    win_user=$(cfg win-user VMLAB_WIN_USER "Administrator")
+    win_ssh_port=$(cfg win-ssh-port VMLAB_WIN_SSH_PORT "22")
+    win_lab_dir=$(cfg win-lab-dir VMLAB_WIN_LAB_DIR 'C:\vmlab')
+    win_screen=$(cfg win-screen VMLAB_WIN_SCREEN "1280x800")
+
+    mac_name=$(cfg mac-name VMLAB_MAC_NAME "macos-sequoia")
+    mac_dir=$(expand_path "$(cfg mac-dir VMLAB_MAC_DIR "$images_dir/$mac_name")")
+    mac_home=$(dirname "$mac_dir")
+    mac_conf=$(expand_path "$(cfg mac-conf VMLAB_MAC_CONF "$mac_home/$mac_name.conf")")
+    mac_user=$(cfg mac-user VMLAB_MAC_USER "lab")
+    mac_ssh_port=$(cfg mac-ssh-port VMLAB_MAC_SSH_PORT "22220")
+    mac_spice_port=$(cfg mac-spice-port VMLAB_MAC_SPICE_PORT "5930")
+    mac_screen=$(cfg mac-screen VMLAB_MAC_SCREEN "1920x1080")
+
+    linux_user=$(cfg linux-user VMLAB_LINUX_USER "lab")
+    guest_lab_dir=$(cfg guest-lab-dir VMLAB_GUEST_LAB_DIR "lab")
+    linux_screen=$(cfg linux-screen VMLAB_LINUX_SCREEN "1920x1080")
+
+    local linux_vms_str
+    linux_vms_str=$(cfg linux-vms VMLAB_LINUX_VMS "wayland hyprland systemd kde ubuntu cinnamon alpine")
+    read -r -a linux_vms <<<"${linux_vms_str//,/ }"
+    all_vms=(win win10 mac "${linux_vms[@]}")
+    any_os="win, win10, mac or a Linux guest (${linux_vms[*]})"
+
+    opts=(
+        -i "$key"
+        -o IdentitiesOnly=yes
+        -o BatchMode=yes
+        -o ConnectTimeout=10
+        -o StrictHostKeyChecking=accept-new
+    )
+    excludes=(
+        --exclude=.git
+        --exclude=.venv
+        --exclude=__pycache__
+        --exclude=.pytest_cache
+        --exclude=.ruff_cache
+        --exclude=.idea
+        --exclude=.claude
+    )
+}
+
+should_forward_remote() {
+    [ "${VMLAB_NO_REMOTE:-0}" = "1" ] && return 1
+    local remote_host local_host
+    remote_host=$(cfg remote-host VMLAB_REMOTE_HOST "")
+    [ -n "$remote_host" ] || return 1
+    local_host=$(cfg local-host VMLAB_LOCAL_HOST "")
+    if [ -n "$local_host" ] && [ "$(uname -n)" = "$local_host" ]; then
+        return 1
+    fi
+    return 0
+}
+
+forward_remote() {
+    local remote_host remote_proxy remote_ssh_opts remote_bin remote_stage
+    local ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15)
+    local extra_opts=()
+    local nin=(-n)
+
+    remote_host=$(cfg remote-host VMLAB_REMOTE_HOST "")
+    remote_proxy=$(cfg remote-proxy VMLAB_REMOTE_PROXY "")
+    remote_ssh_opts=$(cfg remote-ssh-opts VMLAB_REMOTE_SSH_OPTS "")
+    remote_bin=$(cfg remote-bin VMLAB_REMOTE_BIN ".local/bin/vmlab")
+    remote_stage=$(cfg remote-stage VMLAB_REMOTE_STAGE ".cache/vmlab/stage")
+
+    [ -n "$remote_proxy" ] && ssh_opts+=(-o "ProxyCommand=$remote_proxy")
+    if [ -n "$remote_ssh_opts" ]; then
+        read -r -a extra_opts <<<"$remote_ssh_opts"
+        ssh_opts+=("${extra_opts[@]}")
+    fi
+
+    [ "${2:-}" = ssh ] && [ $# -eq 2 ] && nin=()
+    ssh -n "${ssh_opts[@]}" "$remote_host" true 2>/dev/null \
+        || die "remote host '$remote_host' is not reachable over SSH"
+
+    local q_bin q_stage q_os q_name
+    q_bin=$(printf '%q' "$remote_bin")
+    q_stage=$(printf '%q' "$remote_stage")
+
+    if [ "${2:-}" = sync ] && [ $# -eq 4 ]; then
+        lab_name "$4"
+        [ -d "$3" ] || die "directory not found: $3"
+        q_os=$(printf '%q' "$1")
+        q_name=$(printf '%q' "$4")
+        ssh -n "${ssh_opts[@]}" "$remote_host" "mkdir -p $q_stage"
+        rsync -a --delete "${excludes[@]}" -e "ssh ${ssh_opts[*]@Q}" "$3/" "$remote_host:$remote_stage/$4/"
+        exec ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os sync $q_stage/$q_name $q_name"
+    fi
+
+    if [ "${2:-}" = shot ] && [ $# -eq 3 ]; then
+        local remote_shot="${remote_stage%/}/.shot-$$.png" q_shot
+        q_os=$(printf '%q' "$1")
+        q_shot=$(printf '%q' "$remote_shot")
+        ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os shot $q_shot" >/dev/null
+        mkdir -p "$(dirname "$3")"
+        scp "${ssh_opts[@]}" -q "$remote_host:$remote_shot" "$3"
+        ssh -n "${ssh_opts[@]}" "$remote_host" "rm -f $q_shot" >/dev/null 2>&1 || true
+        echo "$3"
+        exit 0
+    fi
+
+    exec ssh "${nin[@]}" "${ssh_opts[@]}" "$remote_host" "$q_bin ${*@Q}"
+}
+
+not_running() {
+    if [ "$idle_min" = off ]; then
+        die "$1 is not running: vmlab $1 start"
+    fi
+    die "$1 is not running: vmlab $1 start. A VM nobody used for $idle_min minutes stops by itself" \
+        "(log: $state/idle-stop.log); vmlab $1 keep 4h REASON prevents that."
+}
+
+is_known_vm() {
+    local vm
+    for vm in "${all_vms[@]}"; do
+        [ "$vm" = "$1" ] && return 0
+    done
+    return 1
+}
+
+is_linux_vm() {
+    local vm
+    for vm in "${linux_vms[@]}"; do
+        [ "$vm" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# Built-in defaults: ssh port, SPICE port, memory, vCPUs, video (gl = virgl on host GPU), disk size
+default_linux_spec() {
+    case $1 in
+        wayland) echo "22221 5931 8G 8 gl 40G" ;;
+        hyprland) echo "22222 5932 8G 8 gl 40G" ;;
+        systemd) echo "22223 5933 4G 4 nogl 20G" ;;
+        kde) echo "22224 5934 8G 8 gl 40G" ;;
+        ubuntu) echo "22225 5935 8G 8 gl 40G" ;;
+        cinnamon) echo "22226 5936 8G 8 gl 40G" ;;
+        alpine) echo "22227 5937 4G 4 gl 20G" ;;
+        *) return 1 ;;
+    esac
+}
+
+vm_env_key() {
+    local upper=${1^^}
+    printf '%s' "${upper//-/_}"
+}
+
+# NAME -> ssh_port spice_port mem cpus video disk
+linux_spec() {
+    local name=$1 key_upper raw port spice mem cpus video disk ov
+    is_linux_vm "$name" || return 1
+    key_upper=$(vm_env_key "$name")
+    raw=$(cfg "vm-$name" "VMLAB_VM_${key_upper}" "")
+    if [ -z "$raw" ]; then
+        raw=$(default_linux_spec "$name") || return 1
+    fi
+    read -r port spice mem cpus video disk <<<"$raw"
+    [ -n "${disk:-}" ] || die "vm-$name must have 6 fields: SSH_PORT SPICE_PORT MEM CPUS VIDEO DISK"
+
+    ov=$(cfg linux-mem VMLAB_LINUX_MEM "")
+    [ -n "$ov" ] && mem=$ov
+    ov=$(cfg linux-cpus VMLAB_LINUX_CPUS "")
+    [ -n "$ov" ] && cpus=$ov
+    ov=$(cfg linux-disk VMLAB_LINUX_DISK "")
+    [ -n "$ov" ] && disk=$ov
+
+    ov=$(cfg "vm-$name-ssh-port" "VMLAB_VM_${key_upper}_SSH_PORT" "")
+    [ -n "$ov" ] && port=$ov
+    ov=$(cfg "vm-$name-spice-port" "VMLAB_VM_${key_upper}_SPICE_PORT" "")
+    [ -n "$ov" ] && spice=$ov
+    ov=$(cfg "vm-$name-mem" "VMLAB_VM_${key_upper}_MEM" "")
+    [ -n "$ov" ] && mem=$ov
+    ov=$(cfg "vm-$name-cpus" "VMLAB_VM_${key_upper}_CPUS" "")
+    [ -n "$ov" ] && cpus=$ov
+    ov=$(cfg "vm-$name-video" "VMLAB_VM_${key_upper}_VIDEO" "")
+    [ -n "$ov" ] && video=$ov
+    ov=$(cfg "vm-$name-disk" "VMLAB_VM_${key_upper}_DISK" "")
+    [ -n "$ov" ] && disk=$ov
+
+    echo "$port $spice $mem $cpus $video $disk"
+}
+
+linux_dir() {
+    echo "$images_dir/linux-$1"
+}
+
+# VNC display (port 5900+N) for shot: QMP screendump cannot read a virgl screen, VNC gets every frame
+linux_vnc() {
+    local _ spice
+    read -r _ spice _ <<<"$(linux_spec "$1")"
+    echo $((spice - 5890))
+}
+
+linux_running() {
+    pgrep -x "vmlab-$1" >/dev/null
+}
+
+# The running guest's QEMU arguments, one per line: gui and shot follow how it was started, not the config now
+linux_args() {
+    local pid
+    pid=$(pgrep -x "vmlab-$1" | head -n 1)
+    [ -n "$pid" ] && tr '\0' '\n' <"/proc/$pid/cmdline"
+}
+
+# File with a running guest's console secret; fails for a guest started without console-password=on
+console_secret() {
+    local args a
+    args=$(linux_args "$1") || return 1
+    a=$(grep -m 1 '^secret,id=console,' <<<"$args") || return 1
+    echo "${a##*,file=}"
+}
+
+detect_passt_dns() {
+    local dev=$1 dns=""
+    dns=$(cfg passt-dns VMLAB_PASST_DNS "")
+    if [ -n "$dns" ]; then
+        printf '%s\n' "$dns"
+        return 0
+    fi
+    if command -v nmcli >/dev/null 2>&1; then
+        dns=$(nmcli -g IP4.DNS device show "$dev" 2>/dev/null) || true
+        dns=${dns%% |*}
+        dns=$(trim "$dns")
+        if [ -n "$dns" ]; then
+            printf '%s\n' "$dns"
+            return 0
+        fi
+    fi
+    if command -v resolvectl >/dev/null 2>&1; then
+        dns=$(resolvectl dns "$dev" 2>/dev/null \
+            | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit } }') || true
+        if [ -n "$dns" ]; then
+            printf '%s\n' "$dns"
+            return 0
+        fi
+    fi
+    if [ -r /etc/resolv.conf ]; then
+        # Skip loopback (127.*) and CGNAT/tailnet (100.64.0.0/10) resolvers that the isolated guest cannot reach
+        dns=$(awk '$1 == "nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 !~ /^127\./ && $2 !~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./ { print $2; exit }' /etc/resolv.conf)
+        if [ -n "$dns" ]; then
+            printf '%s\n' "$dns"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# Default: QEMU user networking, whose gateway 10.0.2.2 is the host's 127.0.0.1.
+# net=passt: no loopback map, IPv4 only, outbound sockets bound to the LAN interface, the LAN's DNS.
+linux_net() {
+    local port=$1 net_mode bin dev dns
+    net_mode=$(cfg net VMLAB_NET "user")
+    case $net_mode in
+        '' | user)
+            echo "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22"
+            return
+            ;;
+        passt) ;;
+        *) die "net in $config must be passt or user (got: $net_mode)" ;;
+    esac
+    bin=$(command -v passt) || die "net=passt is set, but passt is not in PATH"
+    dev=$(cfg passt-if4 VMLAB_PASST_IF4 "")
+    if [ -z "$dev" ]; then
+        dev=$(ip -4 route show default 2>/dev/null \
+            | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }') || true
+    fi
+    [ -n "$dev" ] || die "net=passt: the host has no IPv4 default route (or set passt-if4)"
+    dns=$(detect_passt_dns "$dev") || die "net=passt: could not find an IPv4 DNS server for $dev (set passt-dns)"
+    echo "passt,id=net0,path=$bin,ipv6=off,map-host-loopback=none,map-guest-addr=none,outbound-if4=$dev,dns=$dns,search=none,tcp-ports=127.0.0.1/$port:22"
+}
+
+win_domain() {
+    case $1 in
+        win) echo "$domain_win" ;;
+        win10) echo "$domain_win10" ;;
+        *) die "unknown libvirt VM '$1'" ;;
+    esac
+}
+
+libvirt_ready() {
+    "${virsh[@]}" list >/dev/null 2>&1 || die "libvirt is not reachable ($libvirt_uri): start libvirtd"
+}
+
+win_running() {
+    local st
+    st=$("${virsh[@]}" domstate "$1" 2>/dev/null) || return 1
+    [[ $st == *running* ]]
+}
+
+win_ip() {
+    "${virsh[@]}" domifaddr "$domain_win" --source lease 2>/dev/null \
+        | awk '/ipv4/ { sub("/.*", "", $4); print $4; exit }' || true
+}
+
+# Anchored on the qemu binary, so a shell whose command line mentions the VM never counts
+mac_running() {
+    pgrep -f "^[^ ]*qemu-system-x86_64 .*$mac_name" >/dev/null
+}
+
+remote() {
+    case $1 in
+        win)
+            local ip
+            ip=$(win_ip)
+            [ -n "$ip" ] || not_running win
+            echo "-p $win_ssh_port $win_user@$ip"
+            ;;
+        mac)
+            mac_running || not_running mac
+            echo "-p $mac_ssh_port $mac_user@localhost"
+            ;;
+        *)
+            linux_spec "$1" >/dev/null || die "SSH commands support win, mac or a Linux guest (${linux_vms[*]})"
+            linux_running "$1" || not_running "$1"
+            local port _
+            read -r port _ <<<"$(linux_spec "$1")"
+            echo "-p $port $linux_user@localhost"
+            ;;
+    esac
+}
+
+on() {
+    local os=$1
+    shift
+    local dest=()
+    read -r -a dest <<<"$(remote "$os")"
+    # A command on a Linux guest gets the desktop session's environment (WAYLAND_DISPLAY, D-Bus, ...)
+    if is_linux_vm "$os" && [ $# -gt 0 ]; then
+        set -- '. /etc/profile.d/lab-session.sh 2>/dev/null;' "$@"
+    fi
+    # shellcheck disable=SC2029 # callers intentionally pass remote shell commands
+    ssh "${nin[@]}" "${opts[@]}" "${dest[@]}" "$@"
+}
+
+wait_ssh() {
+    local os=$1 seconds=$2 i
+    for ((i = 0; i < seconds; i += 5)); do
+        if on "$os" exit 0 2>/dev/null; then
+            echo "$os is up"
+            return
+        fi
+        sleep 5
+    done
+    die "$os did not answer on SSH within ${seconds}s; check it with: vmlab $os shot /tmp/vm.png"
+}
+
+wait_port() {
+    local i
+    for ((i = 0; i < 30; i++)); do
+        (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return
+        sleep 0.5
+    done
+}
+
+launch_mac_headless() {
+    if ! mac_running; then
+        [ -f "$mac_conf" ] || die "$mac_conf is missing"
+        command -v quickemu >/dev/null 2>&1 || die "quickemu is not in PATH"
+        mkdir -p "$mac_dir"
+        # Headless SPICE: keeps the VM running even if a viewer closes; the conf carries the QMP socket
+        (
+            cd "$(dirname "$mac_conf")"
+            setsid -f quickemu --vm "$(basename "$mac_conf")" --display none >"$mac_dir/vmlab-start.log" 2>&1
+        )
+    fi
+}
+
+launch_linux() {
+    local name=$1 dir port spice mem cpus video _
+    dir=$(linux_dir "$name")
+    linux_running "$name" && return
+    [ -f "$dir/disk.qcow2" ] || die "$dir/disk.qcow2 is missing: vmlab $name create"
+    read -r port spice mem cpus video _ <<<"$(linux_spec "$name")"
+    local xres=${linux_screen%x*} yres=${linux_screen#*x}
+    local gpu=(-device "virtio-vga,xres=$xres,yres=$yres" -display none)
+    if [ "$video" = gl ]; then
+        local node
+        node=$(find /dev/dri -maxdepth 1 -name 'renderD*' 2>/dev/null | sort | head -n 1)
+        [ -n "$node" ] || die "no /dev/dri render node for $name's virgl display"
+        gpu=(-device "virtio-vga-gl,xres=$xres,yres=$yres" -display "egl-headless,rendernode=$node")
+    fi
+    local seed=()
+    [ -f "$dir/seed.iso" ] && seed=(-drive "file=$dir/seed.iso,media=cdrom,readonly=on")
+    local net
+    net=$(linux_net "$port")
+    local console=(-spice "port=$spice,addr=127.0.0.1,disable-ticketing=on" -vnc "127.0.0.1:$(linux_vnc "$name")")
+    local console_pw
+    console_pw=$(cfg console-password VMLAB_CONSOLE_PASSWORD "off")
+    case $console_pw in
+        '' | off | on) ;;
+        *) die "console-password in $config must be on or off (got: $console_pw)" ;;
+    esac
+    if [ "$console_pw" = on ]; then
+        # A new secret per start; -object reads it from the file, so it never shows in ps. VNC uses its first 8 characters.
+        rm -f "$dir/console.secret"
+        (umask 077 && head -c 24 /dev/urandom | base64 -w 0 | tr -d '/+=' >"$dir/console.secret")
+        console=(
+            -object "secret,id=console,file=$dir/console.secret"
+            -spice "port=$spice,addr=127.0.0.1,password-secret=console"
+            -vnc "127.0.0.1:$(linux_vnc "$name"),password-secret=console"
+        )
+    fi
+    # process= names the process vmlab-NAME, which linux_running matches exactly
+    setsid -f qemu-system-x86_64 -name "vmlab-$name,process=vmlab-$name" -nodefaults -machine q35,accel=kvm \
+        -cpu host -smp "$cpus" -m "$mem" -drive "file=$dir/disk.qcow2,if=virtio,discard=unmap" "${seed[@]}" \
+        -netdev "$net" -device virtio-net-pci,netdev=net0 \
+        "${gpu[@]}" -device qemu-xhci -device usb-tablet -device usb-kbd \
+        "${console[@]}" \
+        -qmp "unix:$dir/qmp.socket,server,nowait" \
+        -serial "file:$dir/serial.log" >"$dir/qemu.log" 2>&1
+}
+
+stop_linux() {
+    if ! linux_running "$1"; then
+        echo "$1 is already shut off"
+        return
+    fi
+    on "$1" 'sudo poweroff' || true # the connection drops as it goes down; poweroff also covers OpenRC
+    local i
+    for ((i = 0; i < 90; i++)); do
+        if ! linux_running "$1"; then
+            echo "$1 is shut off"
+            return
+        fi
+        sleep 1
+    done
+    die "$1 still runs 90s after poweroff"
+}
+
+# Fresh disk from the distro's newest cloud image, set up by cloud-init from linux/NAME.yaml in data_dir
+create_linux() {
+    local name=$1 dir url="" img port size _ tmpl iso_tool
+    dir=$(linux_dir "$name")
+    linux_running "$name" && die "$name is running: vmlab $name stop"
+    tmpl="$data_dir/linux/$name.yaml"
+    [ -r "$tmpl" ] || die "cloud-init template not found: $tmpl"
+    [ -r "$key.pub" ] || die "SSH public key not found: $key.pub (create one with: ssh-keygen -t ed25519 -f '$key' -N '')"
+    iso_tool=$(command -v mkisofs || command -v genisoimage || command -v xorrisofs) \
+        || die "mkisofs, genisoimage or xorrisofs is required to build the cloud-init seed ISO"
+    read -r port _ _ _ _ size <<<"$(linux_spec "$name")"
+    case $name in
+        wayland)
+            url=$(curl -fsSL https://fedoraproject.org/releases.json | jq -r '[.[] | select(.variant == "Cloud"
+                and .arch == "x86_64" and (.version | test("^[0-9]+$")) and (.link | test("Generic.*qcow2$")))]
+                | max_by(.version | tonumber) | .link')
+            url=${url/download.fedoraproject.org/dl.fedoraproject.org}
+            ;;
+        hyprland) url=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2 ;;
+        systemd | cinnamon)
+            local release codename major flavour=genericcloud
+            release=$(curl -fsSL https://deb.debian.org/debian/dists/stable/Release)
+            codename=$(awk '/^Codename:/ { print $2 }' <<<"$release")
+            major=$(awk '/^Version:/ { sub(/\..*/, "", $2); print $2 }' <<<"$release")
+            # cinnamon needs the full kernel (DRM, USB input); the cloud kernel suits the headless guest
+            [ "$name" = cinnamon ] && flavour=generic
+            url=https://cloud.debian.org/images/cloud/$codename/latest/debian-$major-$flavour-amd64.qcow2
+            ;;
+        kde) url=https://downloadcontent.opensuse.org/tumbleweed/appliances/openSUSE-Tumbleweed-Minimal-VM.x86_64-Cloud.qcow2 ;;
+        ubuntu)
+            # The LTS before the newest: widely deployed on desktops, with an older GTK 4 baseline
+            local codename
+            codename=$(curl -fsSL https://changelogs.ubuntu.com/meta-release-lts \
+                | awk '/^Dist:/ { d = $2 } /^Supported: 1/ { print d }' | tail -n 2 | head -n 1)
+            url=https://cloud-images.ubuntu.com/$codename/current/$codename-server-cloudimg-amd64.img
+            ;;
+        alpine)
+            local base=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud f
+            f=$(curl -fsSL "$base/" | grep -o 'alpine-[0-9.]*-x86_64-cloudinit-r[0-9]*\.qcow2' | sort -V | tail -n 1)
+            url=${f:+$base/$f}
+            ;;
+        *)
+            url=$(cfg "vm-$name-image-url" "VMLAB_VM_$(vm_env_key "$name")_IMAGE_URL" "")
+            ;;
+    esac
+    [ -n "$url" ] && [ "$url" != null ] || die "could not find $name's cloud image"
+    mkdir -p "$isos_dir"
+    img="$isos_dir/${url##*/}"
+    echo "downloading $url"
+    local newer=()
+    [ -f "$img" ] && newer=(-z "$img") # fetch again only when the image changed
+    rm -f "$img.part"
+    curl -fsSLR --retry 5 --retry-all-errors -C - "${newer[@]}" -o "$img.part" "$url"
+    if [ -s "$img.part" ]; then mv "$img.part" "$img"; else rm -f "$img.part"; fi
+    mkdir -p "$dir"
+    rm -f "$dir"/{disk.qcow2,seed.iso,serial.log,qemu.log}
+    qemu-img convert -O qcow2 "$img" "$dir/disk.qcow2"
+    qemu-img resize -q "$dir/disk.qcow2" "$size"
+    local seed
+    seed=$(mktemp -d -p "$dir")
+    PUBKEY=$(<"$key.pub") awk '{ pk = ENVIRON["PUBKEY"]; while (i = index($0, "@PUBKEY@")) $0 = substr($0, 1, i - 1) pk substr($0, i + 8); print }' "$tmpl" >"$seed/user-data"
+    printf 'instance-id: vmlab-%s-%s\nlocal-hostname: vmlab-%s\n' "$name" "$(date +%s)" "$name" >"$seed/meta-data"
+    "$iso_tool" -quiet -output "$dir/seed.iso" -volid cidata -joliet -rock "$seed/user-data" "$seed/meta-data"
+    rm -r "$seed"
+    ssh-keygen -q -R "[localhost]:$port" 2>/dev/null || true # the new guest has new host keys
+    launch_linux "$name"
+    wait_ssh "$name" 600
+    echo "cloud-init is setting up $name (installs packages, can take 15 minutes)"
+    local rc=0
+    on "$name" 'sudo cloud-init status --wait --long' || rc=$?
+    # 2 = done with warnings ("degraded"), such as Fedora's early hostname calls
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "cloud-init failed: vmlab $name ssh 'sudo cloud-init status --long'"
+    stop_linux "$name"
+    rm -f "$dir/seed.iso"
+    launch_linux "$name"
+    wait_ssh "$name" 300
+    echo "$name is built and running"
+}
+
+open_gui() {
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || die "gui needs a local display on the VM host"
+    case $1 in
+        win | win10)
+            local dom
+            dom=$(win_domain "$1")
+            command -v virt-manager >/dev/null 2>&1 || die "virt-manager is not installed"
+            setsid -f virt-manager --connect "$libvirt_uri" --show-domain-console "$dom" >/dev/null 2>&1
+            echo "opened console for $dom"
+            ;;
+        mac)
+            command -v spicy >/dev/null 2>&1 || die "spicy is not installed"
+            local port=$mac_spice_port i
+            for ((i = 0; i < 30; i++)); do
+                [ -r "$mac_dir/$mac_name.spice" ] && port=$(tr -dc '0-9' <"$mac_dir/$mac_name.spice")
+                port=${port:-$mac_spice_port}
+                (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break
+                sleep 0.5
+            done
+            setsid -f spicy --title "$mac_name" --port "$port" >/dev/null 2>&1
+            echo "opened SPICE viewer for $mac_name (port $port)"
+            ;;
+        *)
+            linux_spec "$1" >/dev/null || die "first argument is $any_os"
+            command -v spicy >/dev/null 2>&1 || die "spicy is not installed"
+            local spice _ s pw=()
+            read -r _ spice _ <<<"$(linux_spec "$1")"
+            wait_port "$spice"
+            # spicy takes a password only in argv: local users can read it while the viewer runs, guests cannot
+            s=$(console_secret "$1") && pw=(--password "$(<"$s")")
+            setsid -f spicy --title "vmlab-$1" --port "$spice" "${pw[@]}" >/dev/null 2>&1
+            echo "opened SPICE viewer for $1 (port $spice)"
+            ;;
+    esac
+}
+
+start() {
+    local os=$1 gui=0
+    case ${2:-} in
+        '') ;;
+        --gui) gui=1 ;;
+        *) die "unknown option for start: $2" ;;
+    esac
+    case $os in
+        win)
+            libvirt_ready
+            win_running "$domain_win" || "${virsh[@]}" start "$domain_win" >/dev/null
+            if [ "$gui" -eq 1 ]; then open_gui win; else wait_ssh win 180; fi
+            ;;
+        win10)
+            libvirt_ready
+            win_running "$domain_win10" || "${virsh[@]}" start "$domain_win10" >/dev/null
+            if [ "$gui" -eq 1 ]; then open_gui win10; else echo "win10 is up"; fi
+            ;;
+        mac)
+            launch_mac_headless
+            if [ "$gui" -eq 1 ]; then open_gui mac; else wait_ssh mac 300; fi
+            ;;
+        *)
+            linux_spec "$os" >/dev/null || die "first argument is $any_os"
+            launch_linux "$os"
+            if [ "$gui" -eq 1 ]; then open_gui "$os"; else wait_ssh "$os" 300; fi
+            ;;
+    esac
+}
+
+stop() {
+    case $1 in
+        win | win10)
+            local dom
+            dom=$(win_domain "$1")
+            libvirt_ready
+            if win_running "$dom"; then "${virsh[@]}" shutdown "$dom"; else echo "$1 is already shut off"; fi
+            ;;
+        mac)
+            if mac_running; then
+                on mac 'sudo shutdown -h now' || true # the connection drops as it goes down
+            else
+                echo "mac is already shut off"
+            fi
+            ;;
+        all)
+            case ${2:-} in '' | --force) ;; *) die "unknown option for stop: $2" ;; esac
+            local vm k
+            for vm in "${all_vms[@]}"; do
+                vm_running "$vm" || continue
+                if k=$(keep_info "$vm") && [ "${2:-}" != --force ]; then
+                    echo "$vm is kept (${k#* }), skipped: vmlab all stop --force stops it too"
+                    continue
+                fi
+                rm -f "$state/keep-$vm"
+                (stop "$vm") || true
+            done
+            ;;
+        *)
+            linux_spec "$1" >/dev/null || die "first argument is $any_os or all"
+            stop_linux "$1"
+            ;;
+    esac
+}
+
+vm_running() {
+    case $1 in
+        win | win10) win_running "$(win_domain "$1")" ;;
+        mac) mac_running ;;
+        *) linux_running "$1" ;;
+    esac
+}
+
+vm_pid() {
+    case $1 in
+        win | win10) pgrep -f "^[^ ]*qemu-system-x86_64 -name guest=$(win_domain "$1")," | head -n 1 || true ;;
+        mac) pgrep -f "^[^ ]*qemu-system-x86_64 .*$mac_name" | head -n 1 || true ;;
+        *) pgrep -x "vmlab-$1" | head -n 1 || true ;;
+    esac
+}
+
+# "UNTIL REASON" of a keep that has not run out; one that has is removed
+keep_info() {
+    local f=$state/keep-$1 until="" why=""
+    [ -f "$f" ] || return 1
+    read -r until why <"$f" || true
+    if [[ $until =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ]; then
+        echo "$until $why"
+        return 0
+    fi
+    rm -f "$f"
+    return 1
+}
+
+keep() {
+    local vm=$1 spec=${2:-} secs until why
+    shift 2 || true
+    if [ "$spec" = off ]; then
+        rm -f "$state/keep-$vm"
+        echo "$vm: keep ended, the idle stop applies again"
+        return
+    fi
+    [[ $spec =~ ^([0-9]+)([mhd])$ ]] && [ "${BASH_REMATCH[1]}" -gt 0 ] \
+        || die "keep DURATION [REASON]: DURATION like 90m, 4h or 2d; or keep off"
+    case ${BASH_REMATCH[2]} in
+        m) secs=60 ;;
+        h) secs=3600 ;;
+        d) secs=86400 ;;
+    esac
+    until=$(($(date +%s) + BASH_REMATCH[1] * secs))
+    why=${*:-no reason given}
+    echo "$until $why" >"$state/keep-$vm"
+    echo "$vm: kept until $(date -d "@$until" '+%a %d %b %H:%M') ($why); vmlab $vm keep off ends it"
+    vm_running "$vm" || echo "($vm is not running; the keep applies once it starts)"
+}
+
+# QEMU used more than LIMIT percent of a host core on average since the last check (unreadable: count as busy)
+cpu_busy() {
+    local f=$state/cpu-$1 pid=$2 limit=$3 s ticks now old_ticks="" old_now="" old_pid="" a=()
+    [ -n "$pid" ] && [ -r "/proc/$pid/stat" ] || return 0
+    s=$(<"/proc/$pid/stat")
+    s=${s##*) }
+    read -r -a a <<<"$s"
+    ticks=$((a[11] + a[12]))
+    now=$(date +%s)
+    [ -f "$f" ] && { read -r old_ticks old_now old_pid <"$f" || true; }
+    echo "$ticks $now $pid" >"$f"
+    [ "$old_pid" = "$pid" ] && [ "$now" -gt "$old_now" ] || return 1
+    [ $(((ticks - old_ticks) * 100 / (now - old_now) / $(getconf CLK_TCK))) -gt "$limit" ]
+}
+
+# In use: an open ssh session or viewer, or a busy QEMU
+vm_busy() {
+    local vm=$1 ports=() filter="" p
+    case $vm in
+        win | win10)
+            pgrep -f 'virt-manager|virt-viewer|remote-viewer' >/dev/null && return 0 # they attach without a TCP port
+            local d
+            d=$("${virsh[@]}" domdisplay "$(win_domain "$vm")" 2>/dev/null) || true
+            [[ $d =~ :([0-9]+)/?$ ]] && ports+=("${BASH_REMATCH[1]}")
+            if [ "$vm" = win ]; then
+                local ip
+                ip=$(win_ip)
+                [ -n "$ip" ] && [ -n "$(ss -Htn state established "( dst $ip and dport = :$win_ssh_port )")" ] && return 0
+            fi
+            ;;
+        mac)
+            p=$mac_spice_port
+            [ -r "$mac_dir/$mac_name.spice" ] && p=$(tr -dc '0-9' <"$mac_dir/$mac_name.spice")
+            ports=("$mac_ssh_port" "${p:-$mac_spice_port}")
+            ;;
+        *)
+            local ssh spice _
+            read -r ssh spice _ <<<"$(linux_spec "$vm")"
+            ports=("$ssh" "$spice" $((5900 + $(linux_vnc "$vm"))))
+            ;;
+    esac
+    for p in "${ports[@]}"; do filter+="${filter:+ or }sport = :$p"; done
+    [ -n "$filter" ] && [ -n "$(ss -Htn state established "( $filter )")" ] && return 0
+    local limit=$idle_cpu_linux
+    case $vm in
+        win | win10) limit=$idle_cpu_win ;;
+        mac) limit=$idle_cpu_mac ;;
+    esac
+    cpu_busy "$vm" "$(vm_pid "$vm")" "$limit"
+}
+
+check_idle() {
+    [ "$idle_min" = off ] && return 0
+    local vm=$1 stamp=$state/used-$1 age_sec
+    # vm_busy runs every pass, even when kept, so the CPU average stays one minute long
+    if vm_busy "$vm" || keep_info "$vm" >/dev/null || [ ! -e "$stamp" ]; then
+        touch "$stamp"
+        return 0
+    fi
+    age_sec=$(($(date +%s) - $(stat -c %Y "$stamp")))
+    [ "$age_sec" -ge $((idle_min * 60)) ] || return 0
+    rm -f "$stamp" # a failed stop is tried again after another idle period
+    echo "$(date '+%F %T') $vm: not used for $idle_min minutes, stopping it"
+    stop "$vm"
+}
+
+# One watcher for every VM (flock); it ends after three passes with no VM running
+idle_watch() {
+    [ "$idle_min" = off ] && return 0
+    exec 9>"$state/watch.lock"
+    flock -n 9 || return 0
+    local vm empty=0
+    while [ "$empty" -lt 3 ]; do
+        empty=$((empty + 1))
+        for vm in "${all_vms[@]}"; do
+            vm_running "$vm" || continue
+            empty=0
+            # 9>&-: children must not keep the lock if the watcher dies
+            (check_idle "$vm") >>"$state/idle-stop.log" 2>&1 9>&- \
+                || echo "$(date '+%F %T') $vm: idle check failed" >>"$state/idle-stop.log"
+        done
+        sleep 60 9>&-
+    done
+}
+
+ensure_watch() {
+    [ "$idle_min" = off ] && return 0
+    flock -n "$state/watch.lock" true 2>/dev/null || return 0 # a watcher holds the lock
+    local vm
+    for vm in "${all_vms[@]}"; do
+        if vm_running "$vm"; then
+            setsid -f "$self" idle-watch >/dev/null 2>&1 </dev/null
+            break
+        fi
+    done
+    return 0
+}
+
+# " (kept until ...)" or, while it runs, " (idle N of 30 min)"
+vm_note() {
+    local k until why stamp=$state/used-$1
+    if k=$(keep_info "$1"); then
+        read -r until why <<<"$k"
+        echo " (kept until $(date -d "@$until" '+%a %H:%M'): $why)"
+    elif [ "$idle_min" != off ] && vm_running "$1" && [ -e "$stamp" ]; then
+        echo " (idle $((($(date +%s) - $(stat -c %Y "$stamp")) / 60)) of $idle_min min)"
+    fi
+}
+
+sync_dir() {
+    local os=$1 dir=$2 name=$3 tmp
+    [ -d "$dir" ] || die "directory not found: $dir"
+    tmp=$(mktemp --suffix=.tgz)
+    # shellcheck disable=SC2064 # expand tmp now so RETURN cleans this call's file
+    trap "rm -f $(printf '%q' "$tmp")" RETURN
+    tar -C "$dir" "${excludes[@]}" -czf "$tmp" .
+    local dest=()
+    read -r -a dest <<<"$(remote "$os")"
+    local port=${dest[1]} target=${dest[2]}
+    if [ "$os" = win ]; then
+        local win_scp_dir=${win_lab_dir//\\//}
+        scp -q "${opts[@]}" -P "$port" "$tmp" "$target:$win_scp_dir/$name.tgz"
+        on win "Set-Location '$win_lab_dir'; Remove-Item -Recurse -Force '$name' -ErrorAction SilentlyContinue; New-Item -ItemType Directory '$name' | Out-Null; tar -xzf '$name.tgz' -C '$name'; Remove-Item '$name.tgz'"
+    else
+        on "$os" "mkdir -p ~/$guest_lab_dir"
+        scp -q "${opts[@]}" -P "$port" "$tmp" "$target:$guest_lab_dir/$name.tgz"
+        on "$os" "cd ~/$guest_lab_dir && rm -rf $name && mkdir $name && tar -xzf $name.tgz -C $name && rm $name.tgz"
+    fi
+    echo "synced $dir -> $os:$name"
+}
+
+# gvnccapture reads a VNC password only from a terminal: run it on a pty and answer once it turned echo off
+vnc_capture() {
+    python3 -I - "$@" <<'EOF'
+import os, pty, sys, termios, time
+display, out, secret = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("gvnccapture", ["gvnccapture", display, out])
+status, deadline = None, time.monotonic() + 30
+while status is None and termios.tcgetattr(fd)[3] & termios.ECHO:
+    done, st = os.waitpid(pid, os.WNOHANG)
+    if done:
+        status = st
+    elif time.monotonic() > deadline:
+        os.kill(pid, 9)
+    time.sleep(0.05)
+if status is None:
+    with open(secret, "rb") as f:
+        os.write(fd, f.read() + b"\n")
+    try:
+        while os.read(fd, 4096):
+            pass
+    except OSError:
+        pass
+    status = os.waitpid(pid, 0)[1]
+sys.exit(os.waitstatus_to_exitcode(status))
+EOF
+}
+
+shot() {
+    local os=$1 file=$2
+    mkdir -p "$(dirname "$file")"
+    case $os in
+        win) "${virsh[@]}" screenshot "$domain_win" "$file.ppm" >/dev/null ;;
+        win10) "${virsh[@]}" screenshot "$domain_win10" "$file.ppm" >/dev/null ;;
+        mac)
+            MONITOR="$mac_dir/$mac_name-monitor.socket" \
+                python3 "$(driver_path mac-monitor.py)" "screendump $(readlink -f "$file").ppm" \
+                && sleep 0.5
+            ;;
+        *)
+            linux_spec "$os" >/dev/null || die "first argument is $any_os"
+            linux_running "$os" || not_running "$os"
+            local s
+            if s=$(console_secret "$os"); then
+                vnc_capture "127.0.0.1:$(linux_vnc "$os")" "$file" "$s" >/dev/null && echo "$file"
+            else
+                gvnccapture "127.0.0.1:$(linux_vnc "$os")" "$file" >/dev/null && echo "$file"
+            fi
+            return
+            ;;
+    esac
+    magick "$file.ppm" "$file" && rm -f "$file.ppm" && echo "$file"
+}
+
+win_status() {
+    local dom=$1
+    if ! "${virsh[@]}" list >/dev/null 2>&1; then
+        echo "unknown (libvirt off)"
+        return
+    fi
+    "${virsh[@]}" domstate "$dom" 2>/dev/null || echo "not defined"
+}
+
+main() {
+    case ${1:-} in
+        -h | --help | help | '')
+            usage
+            exit 0
+            ;;
+    esac
+
+    init_config
+
+    case ${1:-} in
+        -V | --version | version)
+            print_version
+            exit 0
+            ;;
+    esac
+
+    if should_forward_remote; then
+        forward_remote "$@"
+    fi
+
+    # Run over ssh, from cron or a daemon, the PATH may lack ~/.local/bin, where quickemu and user tools live.
+    case :$PATH: in
+        *:"$HOME/.local/bin":*) ;;
+        *) PATH=$HOME/.local/bin:$PATH ;;
+    esac
+
+    nin=(-n)
+    [ "${2:-}" = ssh ] && [ $# -eq 2 ] && nin=()
+
+    mkdir -p "$state"
+    if [ "${1:-}" = idle-watch ]; then
+        idle_watch
+        exit 0
+    fi
+    ensure_watch
+
+    if [ "${1:-}" = status ]; then
+        echo "win: $(win_status "$domain_win")$(vm_note win)"
+        echo "win10: $(win_status "$domain_win10")$(vm_note win10)"
+        echo "mac: $(mac_running && echo running || echo 'shut off')$(vm_note mac)"
+        local vm
+        for vm in "${linux_vms[@]}"; do
+            echo "$vm: $(linux_running "$vm" && echo running || echo 'shut off')$(vm_note "$vm")"
+        done
+        exit 0
+    fi
+
+    local os=${1:-} cmd=${2:-}
+    shift 2 || die "usage: vmlab -h"
+
+    # Any command but stop and keep counts as use of that VM (status above does not)
+    if is_known_vm "$os" && [ "$cmd" != stop ] && [ "$cmd" != keep ]; then
+        touch "$state/used-$os"
+    fi
+
+    case $cmd in
+        start)
+            [ $# -le 1 ] || die "start [--gui]"
+            start "$os" "${1:-}"
+            ensure_watch
+            ;;
+        gui)
+            [ $# -eq 0 ] || die "gui takes no extra arguments"
+            start "$os" --gui
+            ensure_watch
+            ;;
+        keep)
+            is_known_vm "$os" || die "first argument is $any_os"
+            keep "$os" "$@"
+            ;;
+        stop)
+            if [ "$os" != all ] && [ $# -ne 0 ]; then
+                die "stop takes no extra arguments for a single VM"
+            fi
+            local k
+            if [ "$os" != all ] && k=$(keep_info "$os"); then
+                rm -f "$state/keep-$os"
+                echo "$os: its keep ended (${k#* })"
+            fi
+            stop "$os" "${1:-}"
+            ;;
+        ssh) on "$os" "$@" ;;
+        sync)
+            [ $# -eq 2 ] || die "sync DIR NAME"
+            lab_name "$2"
+            sync_dir "$os" "$1" "$2"
+            ;;
+        test)
+            [ $# -ge 1 ] || die "test NAME [ARGS]"
+            local name=$1
+            shift
+            lab_name "$name"
+            if [ "$os" = win ]; then
+                on win "Set-Location '$win_lab_dir\\$name'; \$env:PYTHONPATH = 'src'; ..\\venv\\Scripts\\python.exe -m pytest -p no:cacheprovider $*"
+            else
+                on "$os" "cd ~/$guest_lab_dir/$name && PYTHONPATH=src ../venv/bin/python -m pytest -p no:cacheprovider $*"
+            fi
+            ;;
+        shot)
+            [ $# -eq 1 ] || die "shot FILE.png"
+            shot "$os" "$1"
+            ;;
+        create)
+            [ $# -eq 0 ] || die "create takes no extra arguments"
+            linux_spec "$os" >/dev/null || die "create builds a Linux guest: ${linux_vms[*]}"
+            create_linux "$os"
+            ;;
+        input)
+            [ $# -ge 1 ] || die "input STEPS..."
+            case $os in
+                win)
+                    DOMAIN="$domain_win" VMLAB_LIBVIRT_URI="$libvirt_uri" VMLAB_SCREEN="$win_screen" \
+                        python3 "$(driver_path win-input.py)" "$@"
+                    ;;
+                win10)
+                    DOMAIN="$domain_win10" VMLAB_LIBVIRT_URI="$libvirt_uri" VMLAB_SCREEN="$win_screen" \
+                        python3 "$(driver_path win-input.py)" "$@"
+                    ;;
+                mac)
+                    QMP="$mac_dir/$mac_name-qmp.socket" VMLAB_SCREEN="$mac_screen" \
+                        python3 "$(driver_path qmp-input.py)" "$@"
+                    ;;
+                *)
+                    linux_spec "$os" >/dev/null || die "first argument is $any_os"
+                    QMP="$(linux_dir "$os")/qmp.socket" VMLAB_SCREEN="$linux_screen" \
+                        python3 "$(driver_path qmp-input.py)" "$@"
+                    ;;
+            esac
+            ;;
+        *) die "unknown command '$cmd', see vmlab -h" ;;
+    esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi
