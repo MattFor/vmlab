@@ -2,7 +2,7 @@
 
 All notable changes to VMLab are documented in this file.
 
-## [Unreleased]
+## [1.0.0] - 02:00 CET 20-12-2026
 
 ### Added
 
@@ -12,3 +12,5 @@ All notable changes to VMLab are documented in this file.
 - Optional Linux guest network isolation via `passt` (`net=passt`) and per-start SPICE/VNC secrets (`console-password=on`).
 - Configuration via `${XDG_CONFIG_HOME:-~/.config}/vmlab/config` and `VMLAB_*` environment variables, including optional SSH remote-host forwarding.
 - QMP and HMP helper scripts (`drivers/qmp-input.py`, `drivers/win-input.py`, `drivers/mac-monitor.py`), GNOME HiDPI helper (`guest/gnome-scale.py`) and agent skill (`skills/vm-test/SKILL.md`).
+
+[1.0.0]: https://github.com/MattFor/vmlab/releases/tag/v1.0.0
