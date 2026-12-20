@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to VMLab are documented in this file.
+
+## [Unreleased]
+
+### Added
+
+- `vmlab` CLI to start, stop, keep, screenshot, drive over QMP, sync into and run tests on Windows, macOS and Linux VMs.
+- Automatic idle stop after a configurable timeout (default 30 minutes) with per-VM `keep` exemptions and activity detection (commands, SSH, console viewers, QEMU CPU).
+- Seven cloud-init Linux guest templates built with `vmlab NAME create`: Fedora GNOME (`wayland`), Arch Hyprland (`hyprland`), headless Debian (`systemd`), openSUSE KDE (`kde`), Ubuntu LTS GNOME (`ubuntu`), Debian Cinnamon (`cinnamon`) and Alpine sway (`alpine`).
+- Optional Linux guest network isolation via `passt` (`net=passt`) and per-start SPICE/VNC secrets (`console-password=on`).
+- Configuration via `${XDG_CONFIG_HOME:-~/.config}/vmlab/config` and `VMLAB_*` environment variables, including optional SSH remote-host forwarding.
+- QMP and HMP helper scripts (`drivers/qmp-input.py`, `drivers/win-input.py`, `drivers/mac-monitor.py`), GNOME HiDPI helper (`guest/gnome-scale.py`) and agent skill (`skills/vm-test/SKILL.md`).
