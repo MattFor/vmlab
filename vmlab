@@ -14,7 +14,7 @@
 #   vmlab all stop [--force]                   shut every VM down; kept ones only with --force
 #   vmlab OS keep DURATION [REASON]            exempt from idle stop for 90m, 4h, 2d; `keep off` ends it
 #   vmlab SSH-OS ssh [CMD...]                  shell or one command (Windows: PowerShell, macOS: zsh, Linux: bash)
-#   vmlab SSH-OS sync DIR NAME                 copy DIR (no .git/.venv/caches) into the guest lab folder
+#   vmlab SSH-OS sync DIR NAME                 copy DIR (no .git/.venv/.env/caches) into the guest lab folder
 #   vmlab SSH-OS test NAME [ARGS]              run pytest in that copy with PYTHONPATH=src
 #   vmlab SSH-OS put SRC... DEST               copy local files or folders into the guest; DEST works as with cp
 #   vmlab SSH-OS get SRC... DEST               copy from the guest to local DEST (guest paths start at its home;
@@ -269,6 +269,10 @@ init_config() {
         --exclude=.ruff_cache
         --exclude=.idea
         --exclude=.claude
+        # secrets a test guest does not need; `put` still copies one
+        --exclude=.env
+        --exclude=.env.local
+        --exclude='.env.*.local'
     )
 }
 

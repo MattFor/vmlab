@@ -9,6 +9,10 @@ All notable changes to VMLab are documented in this file.
 - `net=passt` now also isolates the macOS guest. Its quickemu `.conf` needs `${VMLAB_MAC_NET:-}` in `extra_args`, see the guest docs.
 - `create` checks each cloud image against the distribution's published checksum and refuses one that does not match.
 
+### Changed
+
+- `sync` leaves out `.env`, `.env.local` and `.env.*.local`, which often hold secrets. Copy one with `put` when a test needs it.
+
 ### Fixed
 
 - The viewer that `gui` opens no longer shares your Public folder, on some systems the whole home folder, with the guest.

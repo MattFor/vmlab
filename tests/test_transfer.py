@@ -65,6 +65,15 @@ class TransferArgumentTests(unittest.TestCase):
 			["lab@192.0.2.10:C:/Users/lab/out.txt", "lab@localhost:dir\\name", "lab@localhost:Desktop/a b.txt"],
 		)
 
+	def test_sync_leaves_secrets_and_caches_out(self) -> None:
+		proj = self.env.root / "proj"
+		for name in [".env", ".env.example", ".env.local", ".env.test.local", "app/.env", "app/main.py", ".venv/x"]:
+			file = proj / name
+			file.parent.mkdir(parents=True, exist_ok=True)
+			file.touch()
+		res = self.env.eval_bash(f'tar -C "{proj}" "${{excludes[@]}}" -cf - . | tar -t | grep -v "/$" | sort')
+		self.assertEqual(res.stdout.splitlines(), ["./.env.example", "./app/main.py"])
+
 	def test_local_path_with_a_colon_is_no_host(self) -> None:
 		res = self.env.eval_bash("local_path 21:30.png; local_path /tmp/a:b; local_path -x")
 		self.assertEqual(res.stdout.splitlines(), ["./21:30.png", "/tmp/a:b", "./-x"])

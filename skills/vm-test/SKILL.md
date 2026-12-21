@@ -46,7 +46,7 @@ vmlab NAME keep 4h "reason"
 
 1. Run `vmlab status` and note which VMs are already running. Leave those running when you finish, and do not stop a VM with an active keep unless asked.
 2. Start the target VM headless with `vmlab NAME start`. It waits for SSH on SSH-capable guests. If `win` or `win10` reports that libvirt is off, start `libvirtd` on the VM host. Use `vmlab NAME gui` when a visible window is needed on the host display.
-3. Copy the project into the guest with `vmlab NAME sync DIR PROJECT`. This excludes `.git`, `.venv` and cache folders. Single files and build output go with `vmlab NAME put SRC... DEST` and come back with `vmlab NAME get SRC... DEST` (DEST as with cp). Do not type `scp` by hand.
+3. Copy the project into the guest with `vmlab NAME sync DIR PROJECT`. This excludes `.git`, `.venv`, `.env` and cache folders. Single files and build output go with `vmlab NAME put SRC... DEST` and come back with `vmlab NAME get SRC... DEST` (DEST as with cp). Do not type `scp` by hand.
 4. Run checks with `vmlab NAME test PROJECT [ARGS]` for pytest, or `vmlab NAME ssh 'CMD'` for any command. On Linux guests, commands inherit the desktop session environment so GUI apps open on the guest screen. Use `vmlab NAME input` and `vmlab NAME shot FILE` for installers or dialogs without a CLI, and inspect every screenshot you take. `shot FILE --crop WxH+X+Y --scale W` cuts and shrinks it in one step.
 5. Edit code on the host, sync again and re-run until the check passes on each requested platform.
 6. Stop every VM you started with `vmlab NAME stop`. That also clears its keep. Rely on `stop`, not on the idle timeout.

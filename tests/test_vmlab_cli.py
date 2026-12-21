@@ -181,6 +181,7 @@ exit 0
 		self.assertEqual(res.returncode, 0)
 		log = self.env.log_file.read_text(encoding="utf-8")
 		self.assertIn("rsync:", log)
+		self.assertIn("[--exclude=.env]", log)
 		self.assertIn(f"[{src_dir}/]", log)
 		self.assertIn("[tester@vm-box:.cache/vmlab/stage/demo/]", log)
 		self.assertIn("/opt/bin/vmlab wayland sync .cache/vmlab/stage/demo demo", log)

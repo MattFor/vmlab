@@ -46,7 +46,7 @@ One background watcher (`vmlab idle-watch`, locked on `$state_dir/watch.lock`) p
 
 `vmlab SSH-OS sync DIR NAME` archives `DIR` and extracts it cleanly into `<win-lab-dir>\NAME` on Windows or `~/<guest-lab-dir>/NAME` on macOS and Linux. `NAME` must be a single folder name (`[A-Za-z0-9][A-Za-z0-9._-]*`).
 
-Excluded paths: `.git`, `.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.idea` and `.claude`.
+Excluded paths: `.git`, `.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.idea`, `.claude`, `.env`, `.env.local` and `.env.*.local`. A test that needs its `.env` file gets it with `put`.
 
 `vmlab SSH-OS test NAME [ARGS]` runs `pytest -p no:cacheprovider` with `PYTHONPATH=src` using the guest's `venv` beside the synced folder.
 
