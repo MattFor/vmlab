@@ -71,7 +71,7 @@ To share one config file across a VM host and a laptop, set both `local-host` an
 | `mac-dir`        | `VMLAB_MAC_DIR`        | `$images_dir/$mac_name`              | quickemu VM directory                           |
 | `mac-conf`       | `VMLAB_MAC_CONF`       | `$(dirname $mac_dir)/$mac_name.conf` | quickemu `.conf` file                           |
 | `mac-user`       | `VMLAB_MAC_USER`       | `lab`                                | SSH user on `mac`                               |
-| `mac-ssh-port`   | `VMLAB_MAC_SSH_PORT`   | `22220`                              | Forwarded SSH port on `127.0.0.1`               |
+| `mac-ssh-port`   | `VMLAB_MAC_SSH_PORT`   | `22220`                              | Forwarded SSH port                              |
 | `mac-spice-port` | `VMLAB_MAC_SPICE_PORT` | `5930`                               | Fallback SPICE port if `.spice` file is missing |
 | `mac-screen`     | `VMLAB_MAC_SCREEN`     | `1920x1080`                          | Guest screen size (`WxH`) for `mac` QMP input   |
 
@@ -92,9 +92,9 @@ Per-guest overrides take precedence over global Linux overrides. Replace `<name>
 - Full spec: `vm-<name> = SSH_PORT SPICE_PORT MEM CPUS VIDEO DISK` (`VMLAB_VM_<NAME>`)
 - Single fields: `vm-<name>-ssh-port`, `vm-<name>-spice-port`, `vm-<name>-mem`, `vm-<name>-cpus`, `vm-<name>-video` (`gl` or `nogl`), `vm-<name>-disk`, `vm-<name>-image-url` (for custom guests).
 
-### Guest isolation (Linux guests)
+### Guest isolation (Linux guests, `net` also for macOS)
 
-Read at each Linux guest start. A running guest keeps the settings it started with.
+Read at each guest start. A running guest keeps the settings it started with. Windows guests use their libvirt network: `vmlab` does not isolate them.
 
 | Config key         | Environment variable     | Default | Purpose                                           |
 |--------------------|--------------------------|---------|---------------------------------------------------|
@@ -103,6 +103,6 @@ Read at each Linux guest start. A running guest keeps the settings it started wi
 | `passt-dns`        | `VMLAB_PASST_DNS`        | Auto    | IPv4 DNS server for `passt`                       |
 | `console-password` | `VMLAB_CONSOLE_PASSWORD` | `off`   | `on` sets a random SPICE and VNC secret per start |
 
-With `net = user`, QEMU user networking maps gateway `10.0.2.2` to the host's `127.0.0.1`, so a guest can reach host loopback services. With `net = passt`, `vmlab` starts QEMU with `passt`, disables host loopback mapping and IPv6, and binds outbound sockets to the host's IPv4 LAN interface. DNS is detected from `passt-dns`, NetworkManager (`nmcli`), `resolvectl` or `/etc/resolv.conf` (skipping loopback and `100.64.0.0/10` addresses).
+With `net = user`, QEMU user networking maps gateway `10.0.2.2` to the host's `127.0.0.1`, so a guest can reach host loopback services. With `net = passt`, `vmlab` starts QEMU with `passt`, disables host loopback mapping and IPv6, and binds outbound sockets to the host's IPv4 LAN interface. The guest keeps internet access and can still reach other devices on the LAN. macOS also needs one change in its quickemu `.conf`, see [guests](guests.md#macos). DNS is detected from `passt-dns`, NetworkManager (`nmcli`), `resolvectl` or `/etc/resolv.conf` (skipping loopback and `100.64.0.0/10` addresses).
 
 With `console-password = on`, each start writes a fresh mode-`0600` secret file (`console.secret`) inside the guest folder. `gui` passes it to `spicy` and `shot` feeds it to `gvnccapture` over a pseudo-terminal.

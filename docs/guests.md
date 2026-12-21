@@ -74,7 +74,16 @@ Apple's macOS software licence allows running macOS in a virtual machine only on
 
 1. Install `quickemu` and follow its upstream documentation (`quickget macos <release>`) to create the VM directory and `.conf` file.
 2. Place `<mac-name>.conf` and `<mac-name>/` inside `images-dir` (or set `mac-dir` and `mac-conf` in your config).
-3. Ensure the quickemu config forwards SSH to `127.0.0.1:<mac-ssh-port>` (default `22220`) and creates `<mac-name>-qmp.socket`, `<mac-name>-monitor.socket` and `<mac-name>.spice` inside `<mac-name>/`.
+3. Add these lines to the `.conf`:
+
+   ```sh
+   extra_args="-qmp unix:<mac-name>/<mac-name>-qmp.socket,server,nowait ${VMLAB_MAC_NET:-}"
+   public_dir="none"
+   ```
+
+   - `vmlab mac input` needs the QMP socket.
+   - `VMLAB_MAC_NET` holds the isolated network when `net = passt` is set. Without `net = passt` it is empty and quickemu uses its own network: SSH then listens on every host interface at `mac-ssh-port`, and the guest reaches the host's loopback services.
+   - Without `public_dir="none"`, quickemu shares your XDG Public folder with the guest, read and write. On a system where that folder is unset, this can be your home folder.
 4. Inside the guest:
    - Create the `mac-user` account (default `lab`) with passwordless `sudo` and add `~/.ssh/vmlab_ed25519.pub` to `~/.ssh/authorized_keys`.
    - Enable Remote Login (`launchctl enable system/com.openssh.sshd`).

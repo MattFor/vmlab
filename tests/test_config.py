@@ -118,6 +118,36 @@ vm-custom-box-disk = 50G
 		self.assertNotEqual(bad.returncode, 0)
 		self.assertIn("must be passt or user", bad.stderr)
 
+	def test_mac_starts_on_passt_or_not_at_all(self) -> None:
+		self.env.add_stub("passt", "#!/usr/bin/env bash\nexit 0\n")
+		self.env.add_stub("quickemu", "#!/usr/bin/env bash\nexit 0\n")
+		self.env.add_stub("setsid", '#!/usr/bin/env bash\nprintf "%s|%s\\n" "$*" "${VMLAB_MAC_NET-}"\n')
+		conf = self.env.root / "macos-sequoia.conf"
+		log = self.env.root / "mac" / "vmlab-start.log"
+		settings = f"mac-conf = {conf}\nmac-dir = {log.parent}\npasst-if4 = eth0\npasst-dns = 192.0.2.53\n"
+
+		conf.write_text('extra_args="-qmp x"\n', encoding="utf-8")
+		self.env.config_file.write_text(settings, encoding="utf-8")
+		res = self.env.eval_bash("launch_mac_headless")
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertEqual(log.read_text(encoding="utf-8"), "-f quickemu --vm macos-sequoia.conf --display none|\n")
+
+		self.env.config_file.write_text(settings + "net = passt\n", encoding="utf-8")
+		log.unlink()
+		conf.write_text('# $VMLAB_MAC_NET\nextra_args="-qmp x"\n', encoding="utf-8")
+		res = self.env.eval_bash("launch_mac_headless")
+		self.assertNotEqual(res.returncode, 0)
+		self.assertIn("VMLAB_MAC_NET into extra_args", res.stderr)
+		self.assertFalse(log.exists())
+
+		conf.write_text('extra_args="-qmp x ${VMLAB_MAC_NET:-}"\n', encoding="utf-8")
+		res = self.env.eval_bash("launch_mac_headless")
+		self.assertEqual(res.returncode, 0, res.stderr)
+		started = log.read_text(encoding="utf-8")
+		self.assertIn("--display none --offline|-device virtio-net-pci,netdev=net0 -netdev passt,", started)
+		self.assertIn("map-host-loopback=none", started)
+		self.assertIn("tcp-ports=127.0.0.1/22220:22", started)
+
 	def test_invalid_idle_min_rejected(self) -> None:
 		res = self.env.run("status", extra_env={"VMLAB_IDLE_MIN": "abc"})
 		self.assertNotEqual(res.returncode, 0)

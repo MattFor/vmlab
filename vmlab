@@ -513,7 +513,7 @@ detect_passt_dns() {
     return 1
 }
 
-# Default: QEMU user networking, whose gateway 10.0.2.2 is the host's 127.0.0.1.
+# For the Linux guests and macOS. Default: QEMU user networking, whose gateway 10.0.2.2 is the host's 127.0.0.1.
 # net=passt: no loopback map, IPv4 only, outbound sockets bound to the LAN interface, the LAN's DNS.
 linux_net() {
     local port=$1 net_mode bin dev dns
@@ -625,10 +625,19 @@ launch_mac_headless() {
         [ -f "$mac_conf" ] || die "$mac_conf is missing"
         command -v quickemu >/dev/null 2>&1 || die "quickemu is not in PATH"
         mkdir -p "$mac_dir"
+        local offline=() net
+        net=$(linux_net "$mac_ssh_port")
+        if [[ $net == passt,* ]]; then
+            # quickemu knows no passt: it starts without a network and the conf adds this one
+            grep -q '^[^#]*VMLAB_MAC_NET' "$mac_conf" \
+                || die "net=passt: put \$VMLAB_MAC_NET into extra_args in $mac_conf (docs/guests.md)"
+            export VMLAB_MAC_NET="-device virtio-net-pci,netdev=net0 -netdev $net"
+            offline=(--offline)
+        fi
         # Headless SPICE: keeps the VM running even if a viewer closes; the conf carries the QMP socket
         (
             cd "$(dirname "$mac_conf")"
-            setsid -f quickemu --vm "$(basename "$mac_conf")" --display none >"$mac_dir/vmlab-start.log" 2>&1
+            setsid -f quickemu --vm "$(basename "$mac_conf")" --display none "${offline[@]}" >"$mac_dir/vmlab-start.log" 2>&1
         )
     fi
 }

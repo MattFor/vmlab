@@ -2,6 +2,12 @@
 
 All notable changes to VMLab are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `net=passt` now also isolates the macOS guest. Its quickemu `.conf` needs `${VMLAB_MAC_NET:-}` in `extra_args`, see the guest docs.
+
 ## [1.1.0] - 03:52 CET 20-12-2026
 
 ### Added
