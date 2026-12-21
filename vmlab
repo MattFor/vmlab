@@ -821,6 +821,13 @@ create_linux() {
     echo "$name is built and running"
 }
 
+# A SPICE viewer shares the user's Public folder, writable, with any guest that asks: name one that stays empty.
+open_spicy() { # TITLE PORT [spicy arguments]
+    local empty=$state/no-share
+    { mkdir -p "$empty" && chmod 500 "$empty"; } || die "cannot create $empty"
+    setsid -f spicy --title "$1" --port "$2" --spice-shared-dir "$empty" "${@:3}" >/dev/null 2>&1
+}
+
 open_gui() {
     [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || die "gui needs a local display on the VM host"
     case $1 in
@@ -840,7 +847,7 @@ open_gui() {
                 (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break
                 sleep 0.5
             done
-            setsid -f spicy --title "$mac_name" --port "$port" >/dev/null 2>&1
+            open_spicy "$mac_name" "$port"
             echo "opened SPICE viewer for $mac_name (port $port)"
             ;;
         *)
@@ -851,7 +858,7 @@ open_gui() {
             wait_port "$spice"
             # spicy takes a password only in argv: local users can read it while the viewer runs, guests cannot
             s=$(console_secret "$1") && pw=(--password "$(<"$s")")
-            setsid -f spicy --title "vmlab-$1" --port "$spice" "${pw[@]}" >/dev/null 2>&1
+            open_spicy "vmlab-$1" "$spice" "${pw[@]}"
             echo "opened SPICE viewer for $1 (port $spice)"
             ;;
     esac

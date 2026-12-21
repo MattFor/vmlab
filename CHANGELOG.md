@@ -11,6 +11,7 @@ All notable changes to VMLab are documented in this file.
 
 ### Fixed
 
+- The viewer that `gui` opens no longer shares your Public folder, on some systems the whole home folder, with the guest.
 - `put` takes local file names with a colon.
 - Another program that only names `virt-manager` in its arguments no longer keeps a Windows VM from its idle stop.
 

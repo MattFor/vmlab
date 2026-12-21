@@ -84,6 +84,7 @@ Apple's macOS software licence allows running macOS in a virtual machine only on
    - `vmlab mac input` needs the QMP socket.
    - `VMLAB_MAC_NET` holds the isolated network when `net = passt` is set. Without `net = passt` it is empty and quickemu uses its own network: SSH then listens on every host interface at `mac-ssh-port`, and the guest reaches the host's loopback services.
    - Without `public_dir="none"`, quickemu shares your XDG Public folder with the guest, read and write. On a system where that folder is unset, this can be your home folder.
+   - A SPICE viewer shares the same folder while its window is open. `vmlab` starts `spicy` with an empty, read-only folder instead. A viewer that you start by hand needs `--spice-shared-dir` with an empty folder.
 4. Inside the guest:
    - Create the `mac-user` account (default `lab`) with passwordless `sudo` and add `~/.ssh/vmlab_ed25519.pub` to `~/.ssh/authorized_keys`.
    - Enable Remote Login (`launchctl enable system/com.openssh.sshd`).

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from helpers import VmlabEnv
+from helpers import VMLAB_BIN, VmlabEnv
 
 
 class ConfigTests(unittest.TestCase):
@@ -117,6 +117,18 @@ vm-custom-box-disk = 50G
 		bad = self.env.eval_bash("linux_net 22221")
 		self.assertNotEqual(bad.returncode, 0)
 		self.assertIn("must be passt or user", bad.stderr)
+
+	def test_viewer_shares_only_an_empty_folder(self) -> None:
+		res = self.env.eval_bash("open_spicy vmlab-kde 5934 --password 'a b'")
+		self.assertEqual(res.returncode, 0, res.stderr)
+		empty = self.env.state_dir / "no-share"
+		self.assertEqual(
+			self.env.log_file.read_text(encoding="utf-8"),
+			f"setsid -f spicy --title vmlab-kde --port 5934 --spice-shared-dir {empty} --password a b\n",
+		)
+		self.assertEqual(empty.stat().st_mode & 0o777, 0o500)
+		# every spicy start goes through it
+		self.assertEqual(VMLAB_BIN.read_text(encoding="utf-8").count("setsid -f spicy"), 1)
 
 	def test_mac_starts_on_passt_or_not_at_all(self) -> None:
 		self.env.add_stub("passt", "#!/usr/bin/env bash\nexit 0\n")
