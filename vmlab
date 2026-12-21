@@ -704,9 +704,20 @@ stop_linux() {
     die "$1 still runs 90s after poweroff"
 }
 
+# verify_image FILE NAME LIST: FILE has the SHA-256 or SHA-512 that LIST gives for NAME, or the only hash in LIST
+verify_image() {
+    local file=$1 name=$2 list=$3 want
+    want=$(awk -v n="$name" '{ f = $2; sub(/^\*/, "", f) } f == n || (NF == 1 && NR == 1) { print tolower($1); exit }' <<<"$list")
+    case ${#want} in
+        64) sha256sum --status -c - <<<"$want  $file" ;;
+        128) sha512sum --status -c - <<<"$want  $file" ;;
+        *) return 1 ;;
+    esac
+}
+
 # Fresh disk from the distro's newest cloud image, set up by cloud-init from linux/NAME.yaml in data_dir
 create_linux() {
-    local name=$1 dir url="" img port size _ tmpl iso_tool
+    local name=$1 dir url="" sums="" img port size _ tmpl iso_tool
     dir=$(linux_dir "$name")
     linux_running "$name" && die "$name is running: vmlab $name stop"
     tmpl="$data_dir/linux/$name.yaml"
@@ -717,12 +728,15 @@ create_linux() {
     read -r port _ _ _ _ size <<<"$(linux_spec "$name")"
     case $name in
         wayland)
-            url=$(curl -fsSL https://fedoraproject.org/releases.json | jq -r '[.[] | select(.variant == "Cloud"
+            read -r url sums < <(curl -fsSL https://fedoraproject.org/releases.json | jq -r '[.[] | select(.variant == "Cloud"
                 and .arch == "x86_64" and (.version | test("^[0-9]+$")) and (.link | test("Generic.*qcow2$")))]
-                | max_by(.version | tonumber) | .link')
+                | max_by(.version | tonumber) | "\(.link) \(.sha256)"') || true
             url=${url/download.fedoraproject.org/dl.fedoraproject.org}
             ;;
-        hyprland) url=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2 ;;
+        hyprland)
+            url=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2
+            sums=$url.SHA256
+            ;;
         systemd | cinnamon)
             local release codename major flavour=genericcloud
             release=$(curl -fsSL https://deb.debian.org/debian/dists/stable/Release)
@@ -731,19 +745,25 @@ create_linux() {
             # cinnamon needs the full kernel (DRM, USB input); the cloud kernel suits the headless guest
             [ "$name" = cinnamon ] && flavour=generic
             url=https://cloud.debian.org/images/cloud/$codename/latest/debian-$major-$flavour-amd64.qcow2
+            sums=${url%/*}/SHA512SUMS
             ;;
-        kde) url=https://downloadcontent.opensuse.org/tumbleweed/appliances/openSUSE-Tumbleweed-Minimal-VM.x86_64-Cloud.qcow2 ;;
+        kde)
+            url=https://downloadcontent.opensuse.org/tumbleweed/appliances/openSUSE-Tumbleweed-Minimal-VM.x86_64-Cloud.qcow2
+            sums=$url.sha256
+            ;;
         ubuntu)
             # The LTS before the newest: widely deployed on desktops, with an older GTK 4 baseline
             local codename
             codename=$(curl -fsSL https://changelogs.ubuntu.com/meta-release-lts \
                 | awk '/^Dist:/ { d = $2 } /^Supported: 1/ { print d }' | tail -n 2 | head -n 1)
             url=https://cloud-images.ubuntu.com/$codename/current/$codename-server-cloudimg-amd64.img
+            sums=${url%/*}/SHA256SUMS
             ;;
         alpine)
             local base=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud f
             f=$(curl -fsSL "$base/" | grep -o 'alpine-[0-9.]*-x86_64-cloudinit-r[0-9]*\.qcow2' | sort -V | tail -n 1)
             url=${f:+$base/$f}
+            sums=$url.sha512
             ;;
         *)
             url=$(cfg "vm-$name-image-url" "VMLAB_VM_$(vm_env_key "$name")_IMAGE_URL" "")
@@ -760,6 +780,14 @@ create_linux() {
     rm -f "$img.part"
     curl -fsSLR --retry 5 --retry-all-errors -C - "${newer[@]}" -o "$img.part" "$url"
     if [ -s "$img.part" ]; then mv "$img.part" "$img"; else rm -f "$img.part"; fi
+    if [ -n "$sums" ]; then
+        # The distro's checksum file, or (Fedora) the hash itself
+        [[ $sums != https://* ]] || sums=$(curl -fsSL "$sums") || die "could not fetch the checksum of ${url##*/}"
+        if ! verify_image "$img" "${url##*/}" "$sums"; then
+            rm -f "$img"
+            die "$name's cloud image does not match its published checksum: deleted it, run create again"
+        fi
+    fi
     mkdir -p "$dir"
     rm -f "$dir"/{disk.qcow2,seed.iso,serial.log,qemu.log}
     qemu-img convert -O qcow2 "$img" "$dir/disk.qcow2"

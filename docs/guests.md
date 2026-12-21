@@ -32,7 +32,7 @@ Build or rebuild any Linux guest with:
 vmlab wayland create
 ```
 
-`create` downloads the cloud image into `isos-dir`, resizes a fresh `disk.qcow2` inside `images-dir/linux-<name>/`, builds a `cidata` cloud-init seed ISO (`seed.iso`) with your public key, waits for `cloud-init status --wait`, removes the seed ISO and reboots into the finished guest. A desktop build takes 5 to 15 minutes depending on download speed.
+`create` downloads the cloud image into `isos-dir`, checks it against the distribution's published SHA-256 or SHA-512, resizes a fresh `disk.qcow2` inside `images-dir/linux-<name>/`, builds a `cidata` cloud-init seed ISO (`seed.iso`) with your public key, waits for `cloud-init status --wait`, removes the seed ISO and reboots into the finished guest. A desktop build takes 5 to 15 minutes depending on download speed.
 
 `cloud-init` reports completion even if a `runcmd` command fails. Take a screenshot with `vmlab NAME shot /tmp/check.png` after building a guest to confirm the desktop logged in cleanly.
 

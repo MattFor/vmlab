@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import socket
 import subprocess
 import tempfile
@@ -90,6 +91,27 @@ class VmlabCliTests(unittest.TestCase):
 				res = self.env.run(*args)
 				self.assertNotEqual(res.returncode, 0)
 				self.assertIn(expected, res.stderr)
+
+	def test_verify_image_against_published_checksums(self) -> None:
+		img = self.env.root / "disk.img"
+		img.write_bytes(b"image")
+		good256, good512 = hashlib.sha256(b"image").hexdigest(), hashlib.sha512(b"image").hexdigest()
+		bad = "0" * 64
+		cases = [
+			(f"{bad}  other.img\n{good256} *disk.img", 0),  # Ubuntu
+			(f"{bad}  other.img\n{good512}  disk.img", 0),  # Debian
+			(good512, 0),  # Alpine: only the hash
+			(good256.upper(), 0),
+			(f"{good256}  other.img\n{bad}  disk.img", 1),
+			(f"{good256}  other.img", 1),
+			(bad, 1),
+			("<html>not found</html>", 1),
+			("", 1),
+		]
+		for sums, code in cases:
+			with self.subTest(sums=sums):
+				res = self.env.eval_bash(f"verify_image '{img}' disk.img '{sums}'")
+				self.assertEqual(res.returncode, code, res.stderr)
 
 	def test_remote_forwarding_commands(self) -> None:
 		self.env.config_file.write_text(
