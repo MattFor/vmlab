@@ -168,6 +168,14 @@ exit 0
 		self.assertNotIn("STOPPED:", res.stdout)
 		self.assertTrue(stamp.exists())
 
+	def test_only_a_real_viewer_keeps_windows_busy(self) -> None:
+		# A shell whose command line names virt-manager is no viewer
+		self.env.add_stub("pgrep", '#!/usr/bin/env bash\n[ "$1" = -x ] && [ -n "$VIEWER" ]\n')
+		for viewer, code in (("", 1), ("1", 0)):
+			with self.subTest(viewer=viewer):
+				res = self.env.eval_bash("cpu_busy() { return 1; }; vm_busy win10", {"VIEWER": viewer})
+				self.assertEqual(res.returncode, code, res.stderr)
+
 	def test_cpu_busy_samples_and_thresholds(self) -> None:
 		self.env.state_dir.mkdir(parents=True, exist_ok=True)
 		res = self.env.eval_bash('cpu_busy wayland "" 50')

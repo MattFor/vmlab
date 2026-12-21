@@ -65,6 +65,10 @@ class TransferArgumentTests(unittest.TestCase):
 			["lab@192.0.2.10:C:/Users/lab/out.txt", "lab@localhost:dir\\name", "lab@localhost:Desktop/a b.txt"],
 		)
 
+	def test_local_path_with_a_colon_is_no_host(self) -> None:
+		res = self.env.eval_bash("local_path 21:30.png; local_path /tmp/a:b; local_path -x")
+		self.assertEqual(res.stdout.splitlines(), ["./21:30.png", "/tmp/a:b", "./-x"])
+
 	def test_parse_shot_args_takes_options_in_any_order(self) -> None:
 		show = 'echo "$shot_file|$shot_crop|$shot_scale"'
 		cases = [

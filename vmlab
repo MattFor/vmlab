@@ -114,6 +114,11 @@ xfer_check() {
     fi
 }
 
+# scp and rsync read "a:b" as host a
+local_path() {
+    case $1 in /*) printf '%s\n' "$1" ;; *) printf './%s\n' "$1" ;; esac
+}
+
 # scp reads a backslash as an escape; Windows also takes /
 scp_path() {
     local os=$1 target=$2 path=$3
@@ -344,15 +349,18 @@ forward_remote() {
 
     if [ "${2:-}" = put ] || [ "${2:-}" = get ]; then
         # Staged in a folder on the remote host, which then copies to or from the guest
-        local t="${remote_stage%/}/xfer-$$" q_t srcs=("${@:3:$#-3}") last=${!#} names=() s rm_cmd
+        local t="${remote_stage%/}/xfer-$$" q_t srcs=("${@:3:$#-3}") last=${!#} names=() files=() s rm_cmd
         q_t=$(printf '%q' "$t")
         rm_cmd="rm -rf $q_t"
         # shellcheck disable=SC2064 # expand now: the trap runs after these locals are gone
         trap "ssh -n ${ssh_opts[*]@Q} ${remote_host@Q} ${rm_cmd@Q} >/dev/null 2>&1 || true" EXIT
         ssh -n "${ssh_opts[@]}" "$remote_host" "$rm_cmd && mkdir -p $q_t"
         if [ "$2" = put ]; then
-            for s in "${srcs[@]}"; do names+=("$t/$(basename -- "${s%/}")"); done
-            rsync -a -e "ssh ${ssh_opts[*]@Q}" -- "${srcs[@]%/}" "$remote_host:$t/"
+            for s in "${srcs[@]}"; do
+                names+=("$t/$(basename -- "${s%/}")")
+                files+=("$(local_path "${s%/}")")
+            done
+            rsync -a -e "ssh ${ssh_opts[*]@Q}" -- "${files[@]}" "$remote_host:$t/"
             ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os put ${names[*]@Q} ${last@Q}"
         else
             ssh -n "${ssh_opts[@]}" "$remote_host" "$q_bin $q_os get ${srcs[*]@Q} $q_t/" >/dev/null
@@ -986,7 +994,7 @@ vm_busy() {
     local vm=$1 ports=() filter="" p
     case $vm in
         win | win10)
-            pgrep -f 'virt-manager|virt-viewer|remote-viewer' >/dev/null && return 0 # they attach without a TCP port
+            pgrep -x 'virt-manager|virt-viewer|remote-viewer' >/dev/null && return 0 # they attach without a TCP port
             local d
             d=$("${virsh[@]}" domdisplay "$(win_domain "$vm")" 2>/dev/null) || true
             [[ $d =~ :([0-9]+)/?$ ]] && ports+=("${BASH_REMATCH[1]}")
@@ -1105,7 +1113,7 @@ xfer() {
     read -r -a dest <<<"$(remote "$os")"
     local port=${dest[1]} target=${dest[2]} last=${!#}
     for a in "${@:1:$#-1}"; do
-        if [ "$dir" = put ]; then args+=("$a"); else args+=("$(scp_path "$os" "$target" "$a")"); fi
+        if [ "$dir" = put ]; then args+=("$(local_path "$a")"); else args+=("$(scp_path "$os" "$target" "$a")"); fi
     done
     if [ "$dir" = put ]; then args+=("$(scp_path "$os" "$target" "$last")"); else args+=("$last"); fi
     scp -rq "${opts[@]}" -P "$port" "${args[@]}"
