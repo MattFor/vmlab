@@ -6,7 +6,7 @@
 
 Manage local or remote QEMU and libvirt test VMs for Windows, macOS and Linux from one CLI.
 
-![Terminal output of vmlab status showing ten configured Windows, macOS and Linux guests](docs/images/status.png)
+![vmlab status, sync and test in a terminal, and screenshots that vmlab took of a macOS, a Windows 10 and an Ubuntu guest](docs/images/showcase.png)
 
 ## Features
 
