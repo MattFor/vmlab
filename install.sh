@@ -110,6 +110,16 @@ done
 if [ "$install_skill" -eq 1 ]; then
     run mkdir -p "$destdir$skill_root/vm-test"
     run install -m 644 "$src/skills/vm-test/SKILL.md" "$destdir$skill_root/vm-test/SKILL.md"
+    if [ -z "$destdir" ]; then
+        accts_dir="${AGENT_ACCOUNTS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-accounts}/claude"
+        if [ -d "$accts_dir" ]; then
+            for acct_dir in "$accts_dir"/*/; do
+                [ -d "$acct_dir" ] || continue
+                run mkdir -p "${acct_dir%/}/skills/vm-test"
+                run install -m 644 "$src/skills/vm-test/SKILL.md" "${acct_dir%/}/skills/vm-test/SKILL.md"
+            done
+        fi
+    fi
 fi
 
 if [ "$dry" -eq 0 ] && [ -z "$destdir" ]; then
