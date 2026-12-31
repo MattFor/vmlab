@@ -3,6 +3,9 @@
 [![CI](https://github.com/MattFor/vmlab/actions/workflows/ci.yml/badge.svg)](https://github.com/MattFor/vmlab/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/MattFor/vmlab)](https://github.com/MattFor/vmlab/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![|](https://img.shields.io/badge/-6e7681?style=flat)
+[![Discord](https://img.shields.io/badge/Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/T2yNra8A9x)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/mattfor)
 
 Manage local or remote QEMU and libvirt test VMs for Windows, macOS and Linux from one CLI.
 
